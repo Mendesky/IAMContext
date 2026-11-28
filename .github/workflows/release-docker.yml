@@ -134,7 +134,8 @@ jobs:
               p = os.path.join(root, 'blobs', algo, hexpart)
               if not os.path.isfile(p) or os.path.getsize(p) != d['size']:
                   sys.exit('缺少或不完整的 blob ' + dg)
-              if d.get('mediaType', '').endswith(('index.v1+json', 'manifest.v1+json')):
+              mt = d.get('mediaType', '')
+              if 'manifest' in mt or 'image.index' in mt:  # OCI 與 Docker 的 index／manifest 都往下走
                   with open(p) as f:
                       j = json.load(f)
                   for c in j.get('manifests', []) + j.get('layers', []) + ([j['config']] if 'config' in j else []):
@@ -146,8 +147,7 @@ jobs:
           if [ ! -f "$BUILDX_CACHE_DIR/index.json" ]; then
             echo "尚無 cache，這次是完整建置"
           elif ! command -v python3 >/dev/null; then
-            echo "::warning::找不到 python3，無法檢查 cache 是否完整，照原樣使用"
-            echo "from=type=local,src=$BUILDX_CACHE_DIR" >> "$GITHUB_OUTPUT"
+            echo "::warning::找不到 python3，無法檢查 cache 是否完整，這次不用 cache（完整建置）"
           elif err=$(python3 -I "$RUNNER_TEMP/check-buildx-cache.py" "$BUILDX_CACHE_DIR" 2>&1); then
             echo "from=type=local,src=$BUILDX_CACHE_DIR" >> "$GITHUB_OUTPUT"
             echo "使用既有 cache：$(du -sh "$BUILDX_CACHE_DIR" | cut -f1)"
