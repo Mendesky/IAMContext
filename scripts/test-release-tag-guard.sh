@@ -109,8 +109,17 @@ rule "isolated DOCKER_CONFIG"                 "$(count '^ +echo "DOCKER_CONFIG=\
 rule "builder pinned on both builds"          "$(count '^ +builder: \$\{\{ steps\.buildx\.outputs\.name \}\}$')" 2
 rule "setup-buildx does not --use"            "$(count '^ +use: false$')" 1
 rule "no GitHub Actions cache"                "$(count 'type=gha')" 0
-export_block=$(awk '/^ +- name: Export build cache$/{f=1;print;next} f&&/^ +- name:/{exit} f' "$code")
-rule "cache export cannot fail the release"   "$(printf '%s\n' "$export_block" | grep -cE '^ +continue-on-error: true$' || true)" 1
+# step <name>：印出這一步（到下一個 "- name:" 為止）；in_step <name> <regex>：這一步裡符合的行數
+step() { awk -v n="$1" '$0 ~ "^ +- name: " n "$" {f=1; print; next} f && /^ +- name:/ {exit} f' "$code"; }
+in_step() { step "$1" | grep -cE -- "$2" || true; }
+rule "cache export cannot fail the release"   "$(in_step 'Export build cache' '^ +continue-on-error: true$')" 1
+rule "cache export does not push"             "$(in_step 'Export build cache' '^ +push: false$')" 1
+rule "cache export outputs cache only"        "$(in_step 'Export build cache' '^ +outputs: type=cacheonly$')" 1
+rule "cache export has no tags"               "$(in_step 'Export build cache' '^ +tags:')" 0
+rule "cache prepare cannot fail the release"  "$(in_step 'Prepare buildx local cache' '^ +continue-on-error: true$')" 1
+rule "cache checked before use"               "$(in_step 'Prepare buildx local cache' 'check-buildx-cache\.py" "\$BUILDX_CACHE_DIR"')" 1
+rule "docker context must be a unix socket"   "$(in_step 'Isolate docker config' '^ +unix://\*\) ;;$')" 1
+rule "credentials removed from fixed path"    "$(in_step 'Remove registry credentials' '^ +run: rm -f "\$RUNNER_TEMP/docker-config/config\.json"$')" 1
 iso=$(grep -nE '^ +- name: Isolate docker config$' "$code" | cut -d: -f1); login=$(grep -nE '^ +- name: Login to Artifact Registry$' "$code" | cut -d: -f1)
 rule "docker config isolated before login"    "$([ -n "$iso" ] && [ -n "$login" ] && [ "$iso" -lt "$login" ] && echo yes || echo no)" yes
 

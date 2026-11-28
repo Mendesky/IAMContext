@@ -109,18 +109,50 @@ jobs:
       # （對不存在的目錄下 cache-from 會讓 build 直接失敗）。
       # 寫入一律寫到 <dir>-new-<run id>：type=local 的 cache 只增不減，直接寫回同一個目錄會無限長大；
       # 加上 run id，同一個 repo 兩個 run 同時跑也不會刪掉對方寫到一半的 cache。
+      # 帶 cache-from 之前先檢查 cache 完整：index.json 在、但少了某個 blob 時，build 會直接失敗（不是警告），
+      # 而且之後每次都會失敗。不完整就這次不用，匯出時寫出完整的新 cache 換上去。
+      # 這一步出錯也只是這次沒有 cache，不擋 release（continue-on-error）。
       - name: Prepare buildx local cache
         id: buildx-cache
+        continue-on-error: true
         run: |
           mkdir -p "$BUILDX_CACHE_DIR"
           rm -rf "${BUILDX_CACHE_DIR}-new-${GITHUB_RUN_ID}"
           # 被中途殺掉的 run 留下的暫存 cache（job 最長 6 小時，超過 6 小時的不會有人還在寫）
           find "$(dirname "$BUILDX_CACHE_DIR")" -maxdepth 1 -name "$(basename "$BUILDX_CACHE_DIR")-new-*" -mmin +360 -exec rm -rf {} + || true
-          if [ -f "$BUILDX_CACHE_DIR/index.json" ]; then
+          # 從 index.json 往下走每個 manifest，確認它列出的 blob 都在、大小也對
+          cat > "$RUNNER_TEMP/check-buildx-cache.py" <<'PY'
+          import json, os, sys
+          root = sys.argv[1]
+          seen = set()
+          def walk(d):
+              dg = d['digest']
+              if dg in seen:
+                  return
+              seen.add(dg)
+              algo, hexpart = dg.split(':', 1)
+              p = os.path.join(root, 'blobs', algo, hexpart)
+              if not os.path.isfile(p) or os.path.getsize(p) != d['size']:
+                  sys.exit('缺少或不完整的 blob ' + dg)
+              if d.get('mediaType', '').endswith(('index.v1+json', 'manifest.v1+json')):
+                  with open(p) as f:
+                      j = json.load(f)
+                  for c in j.get('manifests', []) + j.get('layers', []) + ([j['config']] if 'config' in j else []):
+                      walk(c)
+          with open(os.path.join(root, 'index.json')) as f:
+              for d in json.load(f)['manifests']:
+                  walk(d)
+          PY
+          if [ ! -f "$BUILDX_CACHE_DIR/index.json" ]; then
+            echo "尚無 cache，這次是完整建置"
+          elif ! command -v python3 >/dev/null; then
+            echo "::warning::找不到 python3，無法檢查 cache 是否完整，照原樣使用"
+            echo "from=type=local,src=$BUILDX_CACHE_DIR" >> "$GITHUB_OUTPUT"
+          elif err=$(python3 -I "$RUNNER_TEMP/check-buildx-cache.py" "$BUILDX_CACHE_DIR" 2>&1); then
             echo "from=type=local,src=$BUILDX_CACHE_DIR" >> "$GITHUB_OUTPUT"
             echo "使用既有 cache：$(du -sh "$BUILDX_CACHE_DIR" | cut -f1)"
           else
-            echo "尚無 cache，這次是完整建置"
+            echo "::warning::既有 cache 不完整，這次不用（完整建置，匯出後換上新的）：$(printf '%s' "$err" | tail -n 1)"
           fi
 
       # 只推 tag 名稱這一個版本號，不推 latest（部署一律用版本號）。
@@ -192,9 +224,11 @@ jobs:
         continue-on-error: true
         run: rm -rf "${BUILDX_CACHE_DIR}-new-${GITHUB_RUN_ID}"
 
-      # 登入憑證只在這個 job 的 DOCKER_CONFIG 裡；不等 login 的 post 登出，先刪掉（post 登出變成什麼都不做）。
+      # 登入憑證只在這個 job 的 DOCKER_CONFIG 裡；不等 login 的 post 登出，先刪掉。
+      # post 登出找不到登入紀錄時，login-action 只記一個警告（logout 用 ignoreReturnCode），不會讓 job 失敗。
       # 只刪 config.json：同一個目錄裡的 buildx 狀態，post 的 buildx rm 還要用。
+      # 路徑寫死成 Isolate 建的目錄，不讀 DOCKER_CONFIG：Isolate 失敗時它可能是共用的設定目錄。
       - name: Remove registry credentials
         if: always()
         continue-on-error: true
-        run: rm -f "${DOCKER_CONFIG:-/nonexistent}/config.json"
+        run: rm -f "$RUNNER_TEMP/docker-config/config.json"
