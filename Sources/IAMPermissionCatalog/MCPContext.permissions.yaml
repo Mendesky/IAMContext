@@ -17,3 +17,15 @@ permissions:
   - slot: Tools
     operationId: lookupBusinessRegistration
     description: Claude connector 工具（另需 UseConnector）：用任何統一編號查商工登記公開資料（不限自己的客戶），含公司名稱、設立日期、資本額、組織型態、負責人姓名（lookup_business_registration）
+  - slot: Tools
+    operationId: getQuoteDetails
+    description: Claude connector 工具（另需 UseConnector）：讀自己建立或在協作名單上的報價的報價單內容，含委任書表頭、服務範圍、約定條款、各公司收費明細與報價信件，不含聯絡人資料（get_quote_details）
+  - slot: Tools
+    operationId: getQuoteReplyForms
+    description: Claude connector 工具（另需 UseConnector）：列出自己建立或在協作名單上的報價的客戶同意函（回函），只有檔名與檔案類型，不含檔案內容（get_quote_reply_forms）
+  - slot: Tools
+    operationId: getQuotingProofs
+    description: Claude connector 工具（另需 UseConnector）：列出自己建立或在協作名單上的報價的報價依據文件，依公司分組，只有類型、檔名與檔案類型，不含檔案內容（get_quoting_proofs）
+  - slot: Tools
+    operationId: getClientDocuments
+    description: Claude connector 工具（另需 UseConnector）：列出自己建立或在協作名單上的報價的客戶文件，可依類別篩選，只有所屬公司、類別、檔名、檔案類型與標題，不含檔案內容（get_client_documents）
