@@ -29,3 +29,21 @@ permissions:
   - slot: Tools
     operationId: getClientDocuments
     description: Claude connector 工具（另需 UseConnector）：列出自己建立或在協作名單上的報價的客戶文件，可依類別篩選，只有所屬公司、類別、檔名、檔案類型與標題，不含檔案內容（get_client_documents）
+  - slot: Tools
+    operationId: getClientProfile
+    description: Claude connector 工具（另需 UseConnector）：讀自己建立或在協作名單上的報價裡各公司的客戶資料（訪談表的公司層級欄位：記帳類型、申報、營運、憑證、集中採購、報價項目、關係企業等），不含聯絡人、負責人、介紹人、前任會計師、維護紀錄自由文字與員工姓名（get_client_profile）
+  - slot: Tools
+    operationId: getClientContacts
+    description: Claude connector 個資工具（另需 UseConnector；取用前要先向使用者確認）：讀自己建立或在協作名單上的報價裡某家公司的聯絡人姓名、稱謂、關係與電話、手機、傳真、email（get_client_contacts）
+  - slot: Tools
+    operationId: getClientResponsiblePerson
+    description: Claude connector 個資工具（另需 UseConnector；取用前要先向使用者確認）：讀自己建立或在協作名單上的報價裡某家公司的負責人姓名、稱謂、通訊地址與身分證號末 4 碼（get_client_responsible_person）
+  - slot: Tools
+    operationId: getClientReferralSource
+    description: Claude connector 個資工具（另需 UseConnector；取用前要先向使用者確認）：讀自己建立或在協作名單上的報價裡某家公司的客戶來源、介紹人姓名與來源說明，不含介紹員工（get_client_referral_source）
+  - slot: Tools
+    operationId: getClientPredecessorAccountant
+    description: Claude connector 個資工具（另需 UseConnector；取用前要先向使用者確認）：讀自己建立或在協作名單上的報價裡某家公司的前任會計師（事務所）名稱、說明、原委任服務項目、更換原因與過往成本分析要求（get_client_predecessor_accountant）
+  - slot: Tools
+    operationId: getClientSituations
+    description: Claude connector 個資工具（另需 UseConnector；取用前要先向使用者確認）：讀自己建立或在協作名單上的報價裡某家公司的維護紀錄自由文字（客戶背景、營運、追蹤事項、其他）（get_client_situations）
