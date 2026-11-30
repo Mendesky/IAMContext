@@ -103,6 +103,25 @@ rule "both checkouts pinned to github.sha"    "$(count '^ +ref: \$\{\{ github.sh
 rule "build needs allowed"                    "$(count "needs.guard.outputs.allowed == 'true'")" 1
 rule "latest=false"                           "$(count '^ +latest=false$')" 1
 rule "no other latest"                        "$(count 'latest' | tr -d ' ')" 1
+# 自架 runner 共用家目錄：每個 job 用自己的 DOCKER_CONFIG、build 和 cache 匯出都指定這個 job 的 builder、不 --use；
+# cache 只用本機目錄（不靠 GitHub cache 服務），匯出失敗不擋 release。
+rule "isolated DOCKER_CONFIG"                 "$(count '^ +echo "DOCKER_CONFIG=\$cfg" >> "\$GITHUB_ENV"$')" 1
+rule "builder pinned on both builds"          "$(count '^ +builder: \$\{\{ steps\.buildx\.outputs\.name \}\}$')" 2
+rule "setup-buildx does not --use"            "$(count '^ +use: false$')" 1
+rule "no GitHub Actions cache"                "$(count 'type=gha')" 0
+# step <name>：印出這一步（到下一個 "- name:" 為止）；in_step <name> <regex>：這一步裡符合的行數
+step() { awk -v n="$1" '$0 ~ "^ +- name: " n "$" {f=1; print; next} f && /^ +- name:/ {exit} f' "$code"; }
+in_step() { step "$1" | grep -cE -- "$2" || true; }
+rule "cache export cannot fail the release"   "$(in_step 'Export build cache' '^ +continue-on-error: true$')" 1
+rule "cache export does not push"             "$(in_step 'Export build cache' '^ +push: false$')" 1
+rule "cache export outputs cache only"        "$(in_step 'Export build cache' '^ +outputs: type=cacheonly$')" 1
+rule "cache export has no tags"               "$(in_step 'Export build cache' '^ +tags:')" 0
+rule "cache prepare cannot fail the release"  "$(in_step 'Prepare buildx local cache' '^ +continue-on-error: true$')" 1
+rule "cache checked before use"               "$(in_step 'Prepare buildx local cache' 'check-buildx-cache\.py" "\$BUILDX_CACHE_DIR"')" 1
+rule "docker context must be a unix socket"   "$(in_step 'Isolate docker config' '^ +unix://\*\) ;;$')" 1
+rule "credentials removed from fixed path"    "$(in_step 'Remove registry credentials' '^ +run: rm -f "\$RUNNER_TEMP/docker-config/config\.json"$')" 1
+iso=$(grep -nE '^ +- name: Isolate docker config$' "$code" | cut -d: -f1); login=$(grep -nE '^ +- name: Login to Artifact Registry$' "$code" | cut -d: -f1)
+rule "docker config isolated before login"    "$([ -n "$iso" ] && [ -n "$login" ] && [ "$iso" -lt "$login" ] && echo yes || echo no)" yes
 
 echo "fails=$fails"
 [ "$fails" = 0 ]
