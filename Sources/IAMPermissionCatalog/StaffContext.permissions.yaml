@@ -10,6 +10,9 @@ permissions:
     operationId: getStaffsWithAccount
     description: 查詢員工清單（含帳號連結）
   - slot: Staff
+    operationId: getPartnerStaffs
+    description: 查詢合夥人（職稱是合夥人、所長、副所長）
+  - slot: Staff
     operationId: getStaff
     description: 查詢單一員工
   - slot: Staff
@@ -61,6 +64,9 @@ permissions:
   - slot: StaffContext
     operationId: getCpaStaffs
     description: 查詢會計師員工
+  - slot: StaffContext
+    operationId: getSigningCpaStaffs
+    description: 查詢簽證會計師
   # ── ReviewerSettingAggregate module（slot = ReviewerSetting）──
   - slot: ReviewerSetting
     operationId: listReviewerSettings
