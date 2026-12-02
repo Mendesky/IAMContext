@@ -34,13 +34,15 @@ package struct PermissionGrantScopeHolder: Sendable, Equatable {
 /// - 不受 `IAM_DEBUG_FULL_PERMISSIONS` 影響（同 getPermissionHolders、permission-holder-check）。
 /// - 讀取失敗一律丟錯（HTTP 層回 503）：link 指向的事件解不開、事件型別不在對照表、或不是讀模型列名的四種，
 ///   都不略過（權限查詢寧可失敗也不回少算或多算的名單）。
-/// - stream 不存在時先查投影 `IAM_PermissionGrantScopeHolders` 本身：存在、在跑、已追上（progress 100）才回空陣列
-///   （＝沒有人持有）；投影不存在、沒在跑、還沒追上，或查不到投影狀態，都丟錯（HTTP 503）。消費端把空名單當成
-///   「沒有人涵蓋」（OC 分配回 422、通知沒有收件人），投影沒建好時不能回空名單。
-/// - stream 存在時不查投影狀態：每次請求多一趟 KurrentDB（這個 client 每次都開新連線），寫入密集時 progress
-///   短暫不到 100 會讓正常請求 503；IAM 其他讀模型（`IAM_GetPermissions`、`IAM_PermissionHolders`）也不查。
-///   代價：投影停掉時回停掉當下的名單（過時但不是空的），刪掉重建、還沒追上時已經有 stream 的權限回部分名單——
-///   重建要先停用到反查的服務、追上再起（見 docs/integration/2026-11-26-grant-scope-api.md「部署」）。
+/// - 每次請求都查投影 `IAM_PermissionGrantScopeHolders` 本身的狀態（`requireProjectionReady`），不合格丟錯（HTTP 503）：
+///   - stream 存在：投影要存在、在跑。停用、Faulted、刪除中、不存在都 503——stream 停在投影停下的那一刻，
+///     消費端（OC 分配 P6、通知收件人）拿到會照舊判斷、不會發現名單過時。不要求追上：寫入密集時 progress
+///     短暫不到 100，要求追上會讓正常請求 503。所以刪掉重建、還沒追上時，已經有 stream 的權限仍回部分名單——
+///     重建要先停用到反查的服務、追上再起（見 docs/integration/2026-11-26-grant-scope-api.md「反查投影的新建與重建」）。
+///   - stream 不存在：投影還要已追上（progress 100）才回空陣列（＝沒有人持有）。消費端把空名單當成「沒有人涵蓋」
+///     （OC 分配回 422、通知沒有收件人），投影沒建好、還沒追上時不能回空名單。
+///   - 查不到投影狀態（連線等）也丟錯。
+///   狀態由 `ApiHandler` 共用的 `CachingProjectionStatusReader` 快取幾秒，不是每次請求都多一趟 KurrentDB。
 package struct GetPermissionGrantScopeHoldersApplicationService: ApplicationService {
     package typealias Input = GetPermissionGrantScopeHoldersApplicationServiceInput
     package typealias Output = [PermissionGrantScopeHolder]
@@ -51,7 +53,9 @@ package struct GetPermissionGrantScopeHoldersApplicationService: ApplicationServ
     private let kdbClient: KurrentDBClient
     private let projectionStatus: any ProjectionStatusReader
 
-    /// - Parameter projectionStatus: 查投影狀態用；nil＝用 KurrentDB（`KurrentProjectionStatusReader`）。測試可注入假的狀態。
+    /// - Parameter projectionStatus: 查投影狀態用；nil＝每次都問 KurrentDB（`KurrentProjectionStatusReader`，不快取）。
+    ///   這個 service 每次請求建一個，要跨請求快取由呼叫端傳共用的 `CachingProjectionStatusReader`（`ApiHandler` 就是）。
+    ///   測試可注入假的狀態。
     package init(kdbClient: KurrentDBClient, projectionStatus: (any ProjectionStatusReader)? = nil) {
         self.kdbClient = kdbClient
         self.projectionStatus = projectionStatus ?? KurrentProjectionStatusReader(kdbClient: kdbClient)
@@ -63,13 +67,22 @@ package struct GetPermissionGrantScopeHoldersApplicationService: ApplicationServ
         )
         let projectorInput = GetPermissionGrantScopeHoldersInput(permission: input.permission)
         guard var readModel = try presenter.buildReadModel(input: projectorInput) else { return [] }
-        guard let events = try await readEvents(streamName: GetPermissionGrantScopeHoldersPresenter.getStreamName(id: input.permission)) else {
-            // stream 不存在：投影確定已追上才代表「沒有人持有」，否則 requireCaughtUp 丟錯（503）。
-            try await projectionStatus.requireCaughtUp(projection: Self.projectionName)
-            return []
-        }
+        let events = try await readEvents(streamName: GetPermissionGrantScopeHoldersPresenter.getStreamName(id: input.permission))
+        try await Self.requireProjectionReady(streamExists: events != nil, projectionStatus: projectionStatus)
+        // 投影已追上，stream 不存在才代表「沒有人持有」。
+        guard let events else { return [] }
         try presenter.apply(readModel: &readModel, events: events)
         return Self.listing(readModel)
+    }
+
+    /// 讀完讀模型的 stream 之後、回傳之前確認投影的狀態，不合格丟 `ProjectionNotReadyError`（查詢失敗照原樣丟）：
+    /// stream 存在要投影在跑（不看 progress）；stream 不存在要投影在跑而且已追上（progress 100）。
+    package static func requireProjectionReady(streamExists: Bool, projectionStatus: any ProjectionStatusReader) async throws {
+        if streamExists {
+            try await projectionStatus.requireRunning(projection: projectionName)
+        } else {
+            try await projectionStatus.requireCaughtUp(projection: projectionName)
+        }
     }
 
     /// 略過不完整的項目、去掉沒有範圍（或一項都不剩）的人，依 userId 排序（同 `GetPermissionGrantScopesApplicationService.listing`）。

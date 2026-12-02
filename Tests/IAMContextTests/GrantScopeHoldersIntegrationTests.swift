@@ -15,8 +15,8 @@ import IAMPermissionCatalog
 // 需要的投影：IAM_GetPermissions、IAM_PermissionHolders、IAM_PermissionGrantScopeHolders（CI 由 scripts/projection.sh 部署）。
 // 投影是非同步的，以 userId／權限讀的查詢用 `eventually` 重試到結果出來（最多幾秒），不靠固定的 sleep。
 // 每個測試用自己的權限名稱，反查的結果可以整份比對。
-// 反查的 stream 還不存在時會問 IAM_PermissionGrantScopeHolders 的狀態（還沒追上回 503）；這裡只讀這支共用投影的狀態，
-// 不停用、不刪除（別的 suite 也在用）。投影不存在、停掉、還沒追上的情況用假的狀態測。
+// 反查每次都會問 IAM_PermissionGrantScopeHolders 的狀態（沒在跑回 503；stream 還不存在時還沒追上也回 503）；
+// 這裡只讀這支共用投影的狀態，不停用、不刪除（別的 suite 也在用）。投影不存在、停掉、Faulted、還沒追上的情況用假的狀態測。
 @Suite(.serialized)
 struct GrantScopeHoldersIntegrationTests {
     let kdbClient: KurrentDBClient = makeTestKurrentDBClient()
@@ -251,8 +251,9 @@ struct GrantScopeHoldersIntegrationTests {
         #expect(try ok.body.json.isEmpty)
     }
 
-    // stream 存在時照讀模型回，不問投影狀態（投影狀態只在 stream 不存在時才查）。
-    @Test func holders_endpoint_existing_stream_does_not_query_projection_status() async throws {
+    // stream 存在時投影也要在跑：停用、Faulted、刪除中、不存在、查不到狀態都 503（不回投影停下那一刻的名單）；
+    // 在跑就照讀模型回，不要求追上（寫入密集時 progress 短暫不到 100）。
+    @Test func holders_endpoint_existing_stream_requires_running_projection() async throws {
         try await withTestBundle(client: kdbClient) { bundle in
             let p = Self.scopedPermission()
             let ea = await bundle.generateAggregateRootId(for: EmployeeAccess.self)
@@ -261,11 +262,36 @@ struct GrantScopeHoldersIntegrationTests {
             expectOK(try await grant(handler([p]), ea, userId, [p], [p: [.ownDepartment]]))
             #expect(try await eventually({ try await holders(p) }, until: { $0[userId] != nil })[userId] == [.ownDepartment])
 
-            let missing = StubProjectionStatusReader.missing
-            let output = try await handler(projectionStatus: missing).getPermissionGrantScopeHolders(.init(query: .init(permission: p)))
-            guard case .ok(let ok) = output else { Issue.record("expected 200, got \(output)"); return }
-            #expect(try ok.body.json.map(\.userId) == [userId])
-            #expect(await missing.queried.isEmpty)
+            let name = GetPermissionGrantScopeHoldersApplicationService.projectionName
+            let running: [StubProjectionStatusReader] = [.caughtUp, .catchingUp, .justStarted]
+            for reader in running {
+                let output = try await handler(projectionStatus: reader).getPermissionGrantScopeHolders(.init(query: .init(permission: p)))
+                guard case .ok(let ok) = output else { Issue.record("expected 200, got \(output)"); continue }
+                #expect(try ok.body.json.map(\.userId) == [userId])
+                #expect(await reader.queried == [name])
+            }
+            let notRunning: [StubProjectionStatusReader] = [.stopped, .faulted, .deleting, .missing, .unreachable]
+            for reader in notRunning {
+                let output = try await handler(projectionStatus: reader).getPermissionGrantScopeHolders(.init(query: .init(permission: p)))
+                guard case .serviceUnavailable(let response) = output else { Issue.record("expected 503, got \(output)"); continue }
+                #expect(try response.body.json.error == .serviceUnavailable)
+                #expect(await reader.queried == [name])
+            }
+
+            // 共用一份快取時，TTL 內的請求不再查投影狀態；到期才重查（ApiHandler 預設就是這樣接 KurrentDB）
+            let upstream = StubProjectionStatusReader.caughtUp
+            let clock = ManualClock()
+            let sut = handler(projectionStatus: CachingProjectionStatusReader(upstream: upstream, timeToLive: .seconds(5), now: { clock.now() }))
+            for _ in 0..<3 {
+                let output = try await sut.getPermissionGrantScopeHolders(.init(query: .init(permission: p)))
+                guard case .ok = output else { Issue.record("expected 200, got \(output)"); return }
+            }
+            #expect(await upstream.queried == [name])
+            await upstream.respond(with: .faulted)
+            clock.advance(by: .seconds(5))
+            let output = try await sut.getPermissionGrantScopeHolders(.init(query: .init(permission: p)))
+            guard case .serviceUnavailable = output else { Issue.record("expected 503, got \(output)"); return }
+            #expect(await upstream.queried == [name, name])
         }
     }
 

@@ -20,10 +20,11 @@ package struct ApiHandler: APIProtocol {
     package let debugOverrideGrantScopes: [PermissionGrantScopes]?
     /// 哪些權限是範圍化的、允許哪些範圍種類。IAMContextServer 從權限清單建好注入（2026-11-25 設計文件 D7）。
     private let grantScopePolicy: GrantScopePolicy
-    /// 反查讀模型的 stream 不存在時查投影狀態用（見 GetPermissionGrantScopeHoldersApplicationService）。
+    /// 反查每次請求確認投影狀態用（見 GetPermissionGrantScopeHoldersApplicationService）。跨請求共用，快取才有用。
     private let projectionStatusReader: any ProjectionStatusReader
 
-    /// - Parameter projectionStatusReader: nil＝用 KurrentDB（`KurrentProjectionStatusReader`）；測試可注入假的狀態。
+    /// - Parameter projectionStatusReader: nil＝問 KurrentDB（`KurrentProjectionStatusReader`），外面包
+    ///   `CachingProjectionStatusReader`（預設 5 秒）；測試可注入假的狀態（照原樣用，不另外包快取）。
     package init(
         kdbClient: KurrentDBClient,
         roleDirectory: RoleDirectory,
@@ -37,7 +38,8 @@ package struct ApiHandler: APIProtocol {
         self.grantScopePolicy = grantScopePolicy
         self.debugOverridePermissions = debugOverridePermissions
         self.debugOverrideGrantScopes = debugOverrideGrantScopes
-        self.projectionStatusReader = projectionStatusReader ?? KurrentProjectionStatusReader(kdbClient: kdbClient)
+        self.projectionStatusReader = projectionStatusReader
+            ?? CachingProjectionStatusReader(upstream: KurrentProjectionStatusReader(kdbClient: kdbClient))
     }
 
     private func mapToApiError(_ error: Error) -> Components.Schemas.EmployeeAccessApiError? {
@@ -324,7 +326,8 @@ package struct ApiHandler: APIProtocol {
             return .unprocessableContent(.init(body: .json(.init(error: .invalidPayload))))
         }
         // 刻意不接 IAM_DEBUG_FULL_PERMISSIONS（同 getPermissionHolders、permission-holder-check）：反查不受除錯模式影響。
-        // 投影不存在、沒在跑、還沒追上（ProjectionNotReadyError）跟其他讀取失敗一樣落到下面的 503，不回空陣列。
+        // 投影不存在、沒在跑（stream 不存在時還要已追上）丟 ProjectionNotReadyError，跟其他讀取失敗一樣落到下面的 503，
+        // 不回空陣列、也不回投影停下那一刻的名單。
         let service = GetPermissionGrantScopeHoldersApplicationService(kdbClient: kdbClient, projectionStatus: projectionStatusReader)
         do {
             let output = try await service.execute(input: .init(permission: input.query.permission))

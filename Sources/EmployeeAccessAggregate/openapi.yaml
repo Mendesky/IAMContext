@@ -273,7 +273,7 @@ paths:
   /employee-access/permission-grant-scope-holders:
     get:
       operationId: getPermissionGrantScopeHolders
-      description: '反查（授權範圍）：目前直接持有某個範圍化權限的人，和各自的授權範圍（多項取聯集，由呼叫端解讀）。每一項範圍是 {type, kind, values}（同 grant-scopes）。只列至少有一項完整範圍（有類型、種類）的人；不完整的項目略過，還沒有範圍（或一項都不剩）的人不列；不認得的類型、種類照樣回，由呼叫端略過。依 userId 排序；沒有人時回空陣列。組織類型的 ownFirm／ownDepartment 原樣回標記，IAM 不解析——由呼叫端在查詢當下用 StaffContext 名冊解析成那個人今天所在的所、組（不要用 IAM 員工身上的 firm／department）。資料來自讀模型（投影 IAM_PermissionGrantScopeHolders），最終一致：剛授權、改範圍、撤銷要等投影跟上（通常不到一秒）才看得到。一個人有兩條員工檔案時以 userId 合併。不受 IAM_DEBUG_FULL_PERMISSIONS 影響。不需要管理員 token。permission 為空字串或空白回 422；讀取失敗回 503。讀模型裡這個權限的 stream 不存在時先查投影 IAM_PermissionGrantScopeHolders：存在、在跑、已追上（progress 100）才回空陣列，投影不存在、沒在跑、還沒追上或查不到狀態都回 503——呼叫端不能把 503 當成沒有人。stream 存在時不查投影狀態（投影停掉時回停掉當下的名單）。'
+      description: '反查（授權範圍）：目前直接持有某個範圍化權限的人，和各自的授權範圍（多項取聯集，由呼叫端解讀）。每一項範圍是 {type, kind, values}（同 grant-scopes）。只列至少有一項完整範圍（有類型、種類）的人；不完整的項目略過，還沒有範圍（或一項都不剩）的人不列；不認得的類型、種類照樣回，由呼叫端略過。依 userId 排序；沒有人時回空陣列。組織類型的 ownFirm／ownDepartment 原樣回標記，IAM 不解析——由呼叫端在查詢當下用 StaffContext 名冊解析成那個人今天所在的所、組（不要用 IAM 員工身上的 firm／department）。資料來自讀模型（投影 IAM_PermissionGrantScopeHolders），最終一致：剛授權、改範圍、撤銷要等投影跟上（通常不到一秒）才看得到。一個人有兩條員工檔案時以 userId 合併。不受 IAM_DEBUG_FULL_PERMISSIONS 影響。不需要管理員 token。permission 為空字串或空白回 422；讀取失敗回 503。每次都先確認投影 IAM_PermissionGrantScopeHolders 存在、在跑：投影不存在、沒在跑（停用、Faulted、刪除中）或查不到狀態都回 503，不回投影停下那一刻的名單；讀模型裡這個權限的 stream 不存在時，還要投影已追上（progress 100）才回空陣列，否則 503——呼叫端不能把 503 當成沒有人。stream 存在時不要求追上（投影重建、還沒追上時可能回部分名單）。投影狀態在 IAM 快取 5 秒：投影停掉之後最多 5 秒內還可能回舊名單。'
       parameters:
         - $ref: '#/components/parameters/permission'
       responses:

@@ -388,14 +388,15 @@ extension GrantScopeHoldersTests {
     }
 }
 
-// MARK: - 反查的 stream 不存在時：投影存在、在跑、已追上才回空名單
+// MARK: - 反查確認投影狀態：stream 存在要在跑，stream 不存在還要已追上
 
 /// 假的投影狀態（記下被問了幾次）。`status` 為 nil＝投影不存在；`failure` 有值＝查詢本身失敗。
+/// `respond(with:failure:)` 換掉之後的回答（測快取時模擬投影狀態改變、查詢從失敗變成功）。
 actor StubProjectionStatusReader: ProjectionStatusReader {
     struct QueryFailed: Error {}
 
-    private let result: ProjectionStatus?
-    private let failure: (any Error)?
+    private var result: ProjectionStatus?
+    private var failure: (any Error)?
     private(set) var queried: [String] = []
 
     init(_ result: ProjectionStatus?, failure: (any Error)? = nil) {
@@ -404,18 +405,33 @@ actor StubProjectionStatusReader: ProjectionStatusReader {
     }
 
     static var missing: StubProjectionStatusReader { .init(nil) }
-    static var stopped: StubProjectionStatusReader { .init(.init(isRunning: false, progress: 100, status: "Stopped")) }
-    static var faulted: StubProjectionStatusReader { .init(.init(isRunning: false, progress: 42.5, status: "Faulted")) }
-    static var catchingUp: StubProjectionStatusReader { .init(.init(isRunning: true, progress: 42.5, status: "Running")) }
-    static var justStarted: StubProjectionStatusReader { .init(.init(isRunning: true, progress: -1, status: "Running")) }
-    static var caughtUp: StubProjectionStatusReader { .init(.init(isRunning: true, progress: 100, status: "Running")) }
+    static var stopped: StubProjectionStatusReader { .init(.stopped) }
+    static var faulted: StubProjectionStatusReader { .init(.faulted) }
+    static var deleting: StubProjectionStatusReader { .init(.deleting) }
+    static var catchingUp: StubProjectionStatusReader { .init(.catchingUp) }
+    static var justStarted: StubProjectionStatusReader { .init(.justStarted) }
+    static var caughtUp: StubProjectionStatusReader { .init(.caughtUp) }
     static var unreachable: StubProjectionStatusReader { .init(nil, failure: QueryFailed()) }
+
+    func respond(with result: ProjectionStatus?, failure: (any Error)? = nil) {
+        self.result = result
+        self.failure = failure
+    }
 
     func status(ofProjection name: String) async throws -> ProjectionStatus? {
         queried.append(name)
         if let failure { throw failure }
         return result
     }
+}
+
+extension ProjectionStatus {
+    static let stopped = ProjectionStatus(isRunning: false, progress: 100, status: "Stopped")
+    static let faulted = ProjectionStatus(isRunning: false, progress: 42.5, status: "Faulted")
+    static let deleting = ProjectionStatus(isRunning: false, progress: 100, status: "Deleting/Faulted")
+    static let catchingUp = ProjectionStatus(isRunning: true, progress: 42.5, status: "Running")
+    static let justStarted = ProjectionStatus(isRunning: true, progress: -1, status: "Running")
+    static let caughtUp = ProjectionStatus(isRunning: true, progress: 100, status: "Running")
 }
 
 extension GrantScopeHoldersTests {
@@ -427,6 +443,7 @@ extension GrantScopeHoldersTests {
             (.missing, .missing(projection: name)),
             (.stopped, .notRunning(projection: name, status: "Stopped")),
             (.faulted, .notRunning(projection: name, status: "Faulted")),
+            (.deleting, .notRunning(projection: name, status: "Deleting/Faulted")),
             (.catchingUp, .catchingUp(projection: name, progress: 42.5)),
             (.justStarted, .catchingUp(projection: name, progress: -1)),
         ]
@@ -446,5 +463,68 @@ extension GrantScopeHoldersTests {
         let caughtUp = StubProjectionStatusReader.caughtUp
         try await caughtUp.requireCaughtUp(projection: name)
         #expect(await caughtUp.queried == [name])
+    }
+
+    @Test func require_running_throws_unless_projection_exists_and_runs_regardless_of_progress() async throws {
+        let name = GetPermissionGrantScopeHoldersApplicationService.projectionName
+        let cases: [(StubProjectionStatusReader, ProjectionNotReadyError)] = [
+            (.missing, .missing(projection: name)),
+            (.stopped, .notRunning(projection: name, status: "Stopped")),
+            (.faulted, .notRunning(projection: name, status: "Faulted")),
+            (.deleting, .notRunning(projection: name, status: "Deleting/Faulted")),
+        ]
+        for (reader, expected) in cases {
+            let error = await #expect(throws: ProjectionNotReadyError.self) {
+                try await reader.requireRunning(projection: name)
+            }
+            #expect(error == expected)
+            #expect(await reader.queried == [name])
+        }
+        await #expect(throws: StubProjectionStatusReader.QueryFailed.self) {
+            try await StubProjectionStatusReader.unreachable.requireRunning(projection: name)
+        }
+        // 在跑就好，還沒追上（寫入密集時 progress 短暫不到 100）、剛啟動都不擋
+        for (reader, expected) in [(StubProjectionStatusReader.caughtUp, ProjectionStatus.caughtUp), (.catchingUp, .catchingUp), (.justStarted, .justStarted)] {
+            #expect(try await reader.requireRunning(projection: name) == expected)
+            #expect(await reader.queried == [name])
+        }
+    }
+
+    // 反查依 stream 存不存在要求投影的狀態：存在＝在跑（不看 progress）；不存在＝在跑而且已追上。每次只問一次狀態。
+    @Test func holders_require_running_projection_when_stream_exists_and_caught_up_when_missing() async throws {
+        let name = GetPermissionGrantScopeHoldersApplicationService.projectionName
+        typealias Service = GetPermissionGrantScopeHoldersApplicationService
+        let cases: [(reader: StubProjectionStatusReader, streamExists: Bool, expected: ProjectionNotReadyError?)] = [
+            (.caughtUp, true, nil),
+            (.catchingUp, true, nil),
+            (.justStarted, true, nil),
+            (.stopped, true, .notRunning(projection: name, status: "Stopped")),
+            (.faulted, true, .notRunning(projection: name, status: "Faulted")),
+            (.deleting, true, .notRunning(projection: name, status: "Deleting/Faulted")),
+            (.missing, true, .missing(projection: name)),
+            (.caughtUp, false, nil),
+            (.catchingUp, false, .catchingUp(projection: name, progress: 42.5)),
+            (.justStarted, false, .catchingUp(projection: name, progress: -1)),
+            (.stopped, false, .notRunning(projection: name, status: "Stopped")),
+            (.faulted, false, .notRunning(projection: name, status: "Faulted")),
+            (.deleting, false, .notRunning(projection: name, status: "Deleting/Faulted")),
+            (.missing, false, .missing(projection: name)),
+        ]
+        for (reader, streamExists, expected) in cases {
+            if let expected {
+                let error = await #expect(throws: ProjectionNotReadyError.self, "streamExists: \(streamExists)") {
+                    try await Service.requireProjectionReady(streamExists: streamExists, projectionStatus: reader)
+                }
+                #expect(error == expected, "streamExists: \(streamExists)")
+            } else {
+                try await Service.requireProjectionReady(streamExists: streamExists, projectionStatus: reader)
+            }
+            #expect(await reader.queried == [name])
+        }
+        for streamExists in [true, false] {
+            await #expect(throws: StubProjectionStatusReader.QueryFailed.self) {
+                try await Service.requireProjectionReady(streamExists: streamExists, projectionStatus: StubProjectionStatusReader.unreachable)
+            }
+        }
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 import KurrentDB
 
 /// `ProjectionStatusReader` 的 KurrentDB 實作：projections gRPC 的 Statistics（`/projection/<name>/statistics` 同一份）。
-/// 每次呼叫都問 KurrentDB，不快取。
+/// 每次呼叫都問 KurrentDB，不快取（要快取用 `CachingProjectionStatusReader` 包起來）。
 package struct KurrentProjectionStatusReader: ProjectionStatusReader {
     private let kdbClient: KurrentDBClient
 
@@ -15,9 +15,8 @@ package struct KurrentProjectionStatusReader: ProjectionStatusReader {
             guard let detail = try await kdbClient.projections(name: name).detail() else {
                 return nil
             }
-            let names = detail.status.names
             return ProjectionStatus(
-                isRunning: names.contains(.running) && !names.contains(.faulted) && !names.contains(.faultedEnabled),
+                isRunning: Self.isRunning(status: detail.status.rawValue),
                 progress: detail.progress,
                 status: detail.status.rawValue
             )
@@ -30,5 +29,13 @@ package struct KurrentProjectionStatusReader: ProjectionStatusReader {
             }
             throw error
         }
+    }
+
+    /// KurrentDB 的狀態字串可能是幾個狀態用 `/` 串起來（例如刪除 Faulted 的投影時是 `Deleting/Faulted`）。
+    /// 每一段都是 Running 才算在跑：swift-kurrentdb 的 `Projection.Status.names` 會丟掉不認得的段落（Deleting 就不認得），
+    /// 所以不用它判斷，直接看原始字串。
+    package static func isRunning(status rawValue: String) -> Bool {
+        let components = rawValue.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces) }
+        return !components.isEmpty && components.allSatisfy { $0 == "Running" }
     }
 }
