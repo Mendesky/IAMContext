@@ -18,7 +18,8 @@
 規則（使用者 2026-11-26 定；範圍都是 organization 類型）：
   看註記 GetAnnotations           現在的持有人 → 改範圍為 [ownDepartment]
   歸屬 EditBelongedMember         也持有 AssignStaffMember（組長）→ [ownDepartment]；
-                                  持有 AllocateTo<所>（分配人員，吳岱芸）→ [firms：那些所的統編]；都不是 → 異常（不寫）
+                                  持有 AllocateTo<所>（分配人員，吳岱芸）→ [firms：那些所的統編]；都不是 → 異常（不寫）；
+                                  持有 AllocateTo<所> 卻沒有歸屬 → 異常（要不要授予由人決定，要授予就用 --overrides）
   刪別人的註記 DeleteOthersAnnotations（新）  同時持有 AssignStaffMember 與 MarkHighlightByTextQuote 的人 → 授予 [ownDepartment]
   管理者看板不在這裡（另外依明確名單授權）。分配、負責的所是第三階段（另一個 PR）。所別一律統編：總所 01020314、台北 88183980、桃園 41171816、
   台中 47575385、彰化 82576039、嘉義 47779732。
@@ -27,11 +28,14 @@
 
 異常（plan 的 action＝anomaly，不寫入，留給人決定）：只經角色持有、不在名冊／已停用、userId 大小寫對不上
 （名冊 accountId 只有不分大小寫才對得上、或 IAM 有兩個只差大小寫的 userId）、持有 AssignStaffMember 卻沒有
-EditBelongedMember 或沒有 MarkHighlightByTextQuote、同時是組長又是分配人員、持有新權限但不符合規則。
+EditBelongedMember 或沒有 MarkHighlightByTextQuote、持有 AllocateTo<所> 卻沒有 EditBelongedMember、
+同時是組長又是分配人員、持有新權限但不符合規則、--overrides 的範圍不合法。
 
 --overrides（選填）JSON：{ "<userId>": { "<權限 rawValue>": [範圍, …] 或 null } }。給範圍＝這個人這個權限改用指定的目標
 （也可以用來處理異常；每一項都要寫 type、kind，例如 {"type": "organization", "kind": "ownDepartment"}）；
-null＝略過（action＝skip-override）。
+null＝略過（action＝skip-override）。只能寫這次掃到的人、上面三個權限：寫了沒掃到的 userId（拼錯、大小寫不同、
+不在 --only-userid-prefix 範圍內）或別的權限，plan、verify 都直接停（結束碼 2），不默默略過。
+verify 也接受 --overrides，請帶 plan 用的同一份：plan 照它寫，verify 就照它驗（見下）。
 
 驗收（verify）：
   1. 名冊上在職、有 IAM 帳號的人，持有的範圍化權限（權限清單上標了 grantScope 的）都要有範圍。
@@ -41,6 +45,15 @@ null＝略過（action＝skip-override）。
   4. 刪別人的註記的持有人 ＝ 同時持有 AssignStaffMember 與 MarkHighlightByTextQuote 的人。
   5. 持有 AllocateTo<所> 的人：歸屬的範圍＝那些所（吳岱芸＝台中 47575385）。分配、負責的所的範圍是第三階段，這裡不查。
   6. 新的反查端點（permission-grant-scope-holders）跟逐人的範圍查詢一致。
+  7. --overrides 指定的範圍都已寫入：每個（人, 權限）都持有、範圍＝指定的（正規化後比）；不合法的覆寫（plan 列成異常、
+     沒有寫）算不過。沒帶 --overrides 時這項沒有東西可查。
+  跟 plan 一致的規則：
+  - 有覆寫的（人, 權限）預期值以覆寫為準（第 7 項比），第 1、3、4、5 項不再拿規則去比；null＝略過，不檢查。
+    第 2、6 項不看覆寫（P6 等價、反查一致是整體性質，覆寫縮了範圍造成某組沒人能歸屬照樣不過）。
+  - 只檢查名冊上在職的人（第 1、3、4、5 項）：不在名冊、已停用的人 plan 列異常不寫，verify 也不查。
+  - 第 5 項：規則推不出目標、plan 列成異常交給人決定的（有 AllocateTo<所> 但沒有歸屬、組長又是分配人員）只列註記，
+    不算不過——verify 查的是轉換前後一致，沒有歸屬的人轉換前後都不能歸屬；組長又是分配人員的仍要過第 1 項（有範圍）
+    與第 2 項。要他們照某個範圍就用 --overrides 指定，第 7 項會驗。
 
 連線與認證（不寫死主機；token、密碼只從環境變數讀，不印出、不寫進輸出檔）：
   --iam-base 或 IAM_BASE                 IAM HTTP 位址（例如本機 http://localhost:24202）
@@ -54,7 +67,7 @@ null＝略過（action＝skip-override）。
 用法：
   python3 scripts/backfill-grant-scopes.py plan   --iam-base URL --kdb URL --roster roster.json [--overrides o.json]
   python3 scripts/backfill-grant-scopes.py apply  --iam-base URL --plan OUT/plan.json --confirm URL
-  python3 scripts/backfill-grant-scopes.py verify --iam-base URL --kdb URL --roster roster.json
+  python3 scripts/backfill-grant-scopes.py verify --iam-base URL --kdb URL --roster roster.json [--overrides o.json]
   --only-userid-prefix 只處理 userId 以它開頭的人（演練用：測試庫裡還有別的測試資料）。
   --out-dir 輸出目錄（預設 ./backfill-grant-scopes-<mode>-<時間>）。
 
@@ -569,6 +582,9 @@ def rule_target(permission, effective):
         return ([own_department()], "看註記持有人 → 本人的組") if GET_ANNOTATIONS in effective else (None, "")
     if permission == EDIT_BELONGED:
         if EDIT_BELONGED not in effective:
+            if to_firms:
+                return "anomaly", ("持有 AllocateTo<所>（分配人員）但沒有歸屬 EditBelongedMember：要不要授予由人決定"
+                                   "（要授予就用 --overrides 指定，照規則是 firms %s）" % to_firms)
             return None, ""
         if leader and to_firms:
             return "anomaly", "同時持有 AssignStaffMember 與 AllocateTo<所>（組長又是分配人員），要人決定"
@@ -584,6 +600,16 @@ def rule_target(permission, effective):
             return "anomaly", "持有刪別人的註記，但不是同時持有 AssignStaffMember 與 MarkHighlightByTextQuote"
         return None, ""
     raise ValueError(permission)
+
+
+def check_override(permission, value, catalog):
+    """覆寫的範圍（不是 null）→ (正規化的範圍, 不合法的原因或 None)。plan、verify 共用同一份判斷。"""
+    target = normalize_scopes(value if isinstance(value, list) else [])
+    spec = catalog.get(permission) or {"type": None, "kinds": set()}
+    bad = {"%s.%s" % (s["type"], s["kind"]) for s in target if s["type"] != spec["type"] or s["kind"] not in spec["kinds"]}
+    if not target or bad:
+        return target, "--overrides 的範圍不合法（空的、缺 type／kind，或類型、種類不允許：%s）" % ",".join(sorted(bad))
+    return target, None
 
 
 def plan_user(user, staff, roster_notes, overrides, catalog, exact=True):
@@ -613,14 +639,11 @@ def plan_user(user, staff, roster_notes, overrides, catalog, exact=True):
             if override is None:
                 rows.append(_row(user, staff, permission, "skip-override", current, None, "--overrides 指定略過"))
                 continue
-            target, reason = normalize_scopes(override), "--overrides 指定"
-            spec = catalog.get(permission) or {"type": None, "kinds": set()}
-            bad = {"%s.%s" % (s["type"], s["kind"]) for s in target
-                   if s["type"] != spec["type"] or s["kind"] not in spec["kinds"]}
-            if not target or bad:
-                rows.append(_row(user, staff, permission, "anomaly", current, target,
-                                 "--overrides 的範圍不合法（空的、缺 type／kind，或類型、種類不允許：%s）" % ",".join(sorted(bad))))
+            target, invalid = check_override(permission, override, catalog)
+            if invalid:
+                rows.append(_row(user, staff, permission, "anomaly", current, target, invalid))
                 continue
+            reason = "--overrides 指定"
         elif target is None:
             continue
         elif target == "anomaly":
@@ -655,7 +678,22 @@ def case_collisions(user_ids):
     return {u: sorted(v) for k, v in groups.items() if len(v) > 1 for u in v}
 
 
+def validate_override_keys(overrides, users):
+    """--overrides 只能寫這次掃到的人、補範圍的三個權限（TARGETS）。寫錯就停：默默略過的話，寫的人會以為那個人已經照覆寫處理了。"""
+    problems = []
+    for user_id in sorted(overrides):
+        if user_id not in users:
+            problems.append("%s：這次沒掃到這個人（userId 拼錯、大小寫不同，或不在 --only-userid-prefix 範圍內）" % user_id)
+            continue
+        for permission in sorted(overrides[user_id]):
+            if permission not in TARGETS:
+                problems.append("%s %s：不是這次補範圍的權限（只接受 %s）" % (user_id, permission, "、".join(TARGETS)))
+    if problems:
+        raise Fatal("--overrides 有寫錯的項目，停止：\n  " + "\n  ".join(problems))
+
+
 def build_plan(users, roster, overrides, catalog):
+    validate_override_keys(overrides, users)
     rows = []
     collisions = case_collisions(users)
     for user_id in sorted(users):
@@ -846,10 +884,40 @@ def run_apply(args):
 
 # ───────────────────────── verify ─────────────────────────
 
-def verify_state(users, roster, catalog, endpoint_holders):
-    """回 checks 清單：{name, ok, failures}。users 要有 effective、apiScopes。endpoint_holders：權限 → {userId: 範圍}。"""
+def override_expectations(overrides, catalog, users):
+    """--overrides → (預期, 不合法, 註記)。跟 plan 一樣：寫了沒掃到的人或補範圍以外的權限就停（validate_override_keys）。
+    預期：{(userId, 權限): 正規化的範圍，或 None（null＝略過，不檢查）}；不合法：{(userId, 權限): 原因}（plan 列成異常、沒有寫）。"""
+    validate_override_keys(overrides, users)
+    expected, invalid, notes = {}, {}, []
+    for user_id in sorted(overrides):
+        for permission in sorted(overrides[user_id]):
+            value = overrides[user_id][permission]
+            if value is None:
+                expected[(user_id, permission)] = None
+            else:
+                target, reason = check_override(permission, value, catalog)
+                if reason:
+                    invalid[(user_id, permission)] = reason
+                else:
+                    expected[(user_id, permission)] = target
+    return expected, invalid, notes
+
+
+def verify_state(users, roster, catalog, endpoint_holders, overrides=None):
+    """回 checks 清單：{name, ok, failures, notes}。users 要有 effective、apiScopes。endpoint_holders：權限 → {userId: 範圍}。
+    overrides：plan 用的同一份 --overrides。有覆寫的（人, 權限）以覆寫為準（第 7 項比對），第 1、3、4、5 項不拿規則去比；
+    null＝略過。第 1、3、4、5 項只查名冊上在職的人（plan 對不在職的人列異常、不寫）。規則見檔案開頭「驗收」。"""
+    expected_overrides, invalid_overrides, override_notes = override_expectations(overrides or {}, catalog, users)
+
     def staff_of(user_id):
         return roster.lookup(user_id)[0]
+
+    def in_service(user_id):
+        staff = staff_of(user_id)
+        return bool(staff and staff["active"])
+
+    def overridden(user_id, permission):
+        return (user_id, permission) in expected_overrides or (user_id, permission) in invalid_overrides
 
     def scopes(user_id, permission):
         return normalize_scopes(users[user_id].get("apiScopes", {}).get(permission))
@@ -864,10 +932,10 @@ def verify_state(users, roster, catalog, endpoint_holders):
     failures = []
     for user_id in sorted(users):
         staff = staff_of(user_id)
-        if not staff or not staff["active"] or users[user_id].get("effective") is None:
+        if not in_service(user_id) or users[user_id].get("effective") is None:
             continue
         for permission in sorted(users[user_id]["effective"] & scoped_permissions):
-            if not scopes(user_id, permission):
+            if not overridden(user_id, permission) and not scopes(user_id, permission):
                 failures.append("%s（%s）持有 %s 但沒有範圍" % (user_id, staff["name"], permission))
     checks.append({"name": "1. 在職的人持有的範圍化權限都有範圍", "ok": not failures, "failures": failures})
 
@@ -888,38 +956,47 @@ def verify_state(users, roster, catalog, endpoint_holders):
 
     failures = []
     for user_id in sorted(u for u in users if has(u, GET_ANNOTATIONS)):
-        staff = staff_of(user_id)
-        if not staff or not staff["active"]:
+        if not in_service(user_id) or overridden(user_id, GET_ANNOTATIONS):
             continue
+        staff = staff_of(user_id)
         resolved = resolve_groups(scopes(user_id, GET_ANNOTATIONS), staff, roster.groups)
         if resolved != {(staff["firm"], staff["department"])}:
             failures.append("%s（%s）看註記的範圍解析成 %s，不是自己的組（%s, %s）"
                             % (user_id, staff["name"], sorted(resolved), staff["firm"], staff["department"]))
     checks.append({"name": "3. 看註記的範圍＝自己在名冊上的組", "ok": not failures, "failures": failures})
 
-    deleters = {u for u in users if has(u, DELETE_OTHERS)}
-    expected = {u for u in users if has(u, ASSIGN_STAFF) and has(u, MARK_HIGHLIGHT)}
+    counted = {u for u in users if in_service(u) and not overridden(u, DELETE_OTHERS)}
+    deleters = {u for u in counted if has(u, DELETE_OTHERS)}
+    expected = {u for u in counted if has(u, ASSIGN_STAFF) and has(u, MARK_HIGHLIGHT)}
     failures = ["%s 持有刪別人的註記但不是組長∧劃記" % u for u in sorted(deleters - expected)]
     failures += ["%s 是組長∧劃記但沒有刪別人的註記" % u for u in sorted(expected - deleters)]
     checks.append({"name": "4. 刪別人的註記持有人＝AssignStaffMember∧MarkHighlightByTextQuote", "ok": not failures,
-                   "failures": failures, "holders": len(deleters)})
+                   "failures": failures, "holders": len({u for u in users if has(u, DELETE_OTHERS)})})
 
     # 分配、負責的所的範圍是第三階段（另一個 PR），這裡只查歸屬。
-    failures, allocator_lines = [], []
+    failures, notes, allocator_lines = [], [], []
     for user_id in sorted(users):
         effective = users[user_id].get("effective") or set()
         to_firms = sorted({ALLOCATE_TO_FIRM[p] for p in effective if p in ALLOCATE_TO_FIRM})
         if not to_firms:
             continue
         staff = staff_of(user_id)
-        line = {"userId": user_id, "name": staff["name"] if staff else ""}
-        actual = scopes(user_id, EDIT_BELONGED)
-        line[EDIT_BELONGED] = actual
-        if actual != [firms_scope(to_firms)]:
-            failures.append("%s（%s）%s 的範圍是 %s，應該是 firms %s" % (user_id, line["name"], EDIT_BELONGED, scopes_text(actual), to_firms))
-        allocator_lines.append(line)
+        name = staff["name"] if staff else ""
+        actual = scopes(user_id, EDIT_BELONGED) if has(user_id, EDIT_BELONGED) else None
+        allocator_lines.append({"userId": user_id, "name": name, EDIT_BELONGED: actual})
+        if overridden(user_id, EDIT_BELONGED):
+            notes.append("%s（%s）歸屬照 --overrides（第 7 項比對）" % (user_id, name))
+        elif not in_service(user_id):
+            notes.append("%s（%s）不在名冊或已停用：不查（plan 列異常、不寫）" % (user_id, name))
+        elif actual is None:
+            notes.append("%s（%s）持有 AllocateTo<所> 但沒有歸屬：plan 列異常交給人決定，這裡不算不過（要授予就用 --overrides）"
+                         % (user_id, name))
+        elif ASSIGN_STAFF in effective:
+            notes.append("%s（%s）組長又是分配人員：plan 列異常交給人決定，這裡不比範圍（第 1、2 項照查）" % (user_id, name))
+        elif actual != [firms_scope(to_firms)]:
+            failures.append("%s（%s）%s 的範圍是 %s，應該是 firms %s" % (user_id, name, EDIT_BELONGED, scopes_text(actual), to_firms))
     checks.append({"name": "5. 分配人員（AllocateTo<所>）的歸屬＝那些所", "ok": not failures,
-                   "failures": failures, "allocators": allocator_lines})
+                   "failures": failures, "notes": notes, "allocators": allocator_lines})
 
     failures = []
     for permission in sorted(endpoint_holders):
@@ -933,18 +1010,36 @@ def verify_state(users, roster, catalog, endpoint_holders):
             changed = sorted(u for u in set(actual_map) & set(expected_map) if actual_map[u] != expected_map[u])
             failures.append("%s：反查與逐人查詢不一致（只在其中一邊：%s；範圍不同：%s）" % (permission, one_side, changed))
     checks.append({"name": "6. 反查端點與逐人範圍查詢一致", "ok": not failures, "failures": failures})
+
+    failures = []
+    for user_id, permission in sorted(expected_overrides):
+        target = expected_overrides[(user_id, permission)]
+        if target is None:
+            continue
+        if users[user_id].get("effective") is None:
+            failures.append("%s：IAM 查不到這個人，--overrides 指定的 %s 沒有寫入" % (user_id, permission))
+        elif not has(user_id, permission):
+            failures.append("%s 沒有持有 %s（--overrides 指定 %s）" % (user_id, permission, scopes_text(target)))
+        elif scopes(user_id, permission) != target:
+            failures.append("%s %s 的範圍是 %s，--overrides 指定 %s"
+                            % (user_id, permission, scopes_text(scopes(user_id, permission)), scopes_text(target)))
+    for user_id, permission in sorted(invalid_overrides):
+        failures.append("%s %s：%s（plan 列異常、沒有寫入）" % (user_id, permission, invalid_overrides[(user_id, permission)]))
+    checks.append({"name": "7. --overrides 指定的範圍都已寫入（null＝略過）", "ok": not failures, "failures": failures,
+                   "notes": override_notes, "overrides": len(expected_overrides) + len(invalid_overrides)})
     return checks
 
 
 def run_verify(args):
     catalog = load_catalog(args.catalog_dir)
     roster = Roster(load_roster(args.roster))
+    overrides = load_overrides(args.overrides)
     if args.settle > 0:
         time.sleep(args.settle)
     users, _ = collect(args, catalog)
     iam = Iam(args.iam_base, None, args.operator, args.timeout)
     endpoint = {p: iam.holders(p) for p in TARGETS + [MANAGER_DASHBOARD]}
-    checks = verify_state(users, roster, catalog, endpoint)
+    checks = verify_state(users, roster, catalog, endpoint, overrides)
     ok = all(c["ok"] for c in checks)
     directory = out_dir(args)
     write_json(os.path.join(directory, "verify.json"), dict(common_meta(args), ok=ok, users=len(users), checks=checks))
@@ -954,6 +1049,10 @@ def run_verify(args):
             print("     - " + failure)
         if len(check["failures"]) > 20:
             print("     …共 %d 筆，見 verify.json" % len(check["failures"]))
+        for note in check.get("notes", [])[:20]:
+            print("     · 註：" + note)
+        if len(check.get("notes", [])) > 20:
+            print("     …註記共 %d 筆，見 verify.json" % len(check["notes"]))
     print("輸出：%s" % directory)
     return 0 if ok else 1
 

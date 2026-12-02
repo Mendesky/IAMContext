@@ -15,6 +15,8 @@ import IAMPermissionCatalog
 // 需要的投影：IAM_GetPermissions、IAM_PermissionHolders、IAM_PermissionGrantScopeHolders（CI 由 scripts/projection.sh 部署）。
 // 投影是非同步的，以 userId／權限讀的查詢用 `eventually` 重試到結果出來（最多幾秒），不靠固定的 sleep。
 // 每個測試用自己的權限名稱，反查的結果可以整份比對。
+// 反查的 stream 還不存在時會問 IAM_PermissionGrantScopeHolders 的狀態（還沒追上回 503）；這裡只讀這支共用投影的狀態，
+// 不停用、不刪除（別的 suite 也在用）。投影不存在、停掉、還沒追上的情況用假的狀態測。
 @Suite(.serialized)
 struct GrantScopeHoldersIntegrationTests {
     let kdbClient: KurrentDBClient = makeTestKurrentDBClient()
@@ -37,6 +39,12 @@ struct GrantScopeHoldersIntegrationTests {
 
     private func handler(policy: StaticGrantScopePolicy, directory: any RoleDirectory = FakeRoleDirectory()) -> EmployeeAccessAggregate.ApiHandler {
         EmployeeAccessAggregate.ApiHandler(kdbClient: kdbClient, roleDirectory: directory, grantScopePolicy: policy)
+    }
+
+    /// 反查查投影狀態時用假的狀態。
+    private func handler(projectionStatus: any ProjectionStatusReader) -> EmployeeAccessAggregate.ApiHandler {
+        EmployeeAccessAggregate.ApiHandler(kdbClient: kdbClient, roleDirectory: FakeRoleDirectory(), grantScopePolicy: StaticGrantScopePolicy.none,
+                                           projectionStatusReader: projectionStatus)
     }
 
     private func dto(_ scopes: [GrantScope]) -> [EmployeeAccessAggregate.Components.Schemas.GrantScope] {
@@ -104,13 +112,13 @@ struct GrantScopeHoldersIntegrationTests {
     }
 
     /// 投影非同步：重試到條件成立（每 100ms，最多 8 秒），逾時回最後一次的值給呼叫端斷言。
+    /// 讀取丟錯也重試（反查的 stream 還沒建、投影正在處理剛寫入的事件時會回 503）；最後一次的錯照樣丟給呼叫端。
     private func eventually<T: Sendable>(_ read: () async throws -> T, until done: (T) -> Bool) async throws -> T {
-        var value = try await read()
-        for _ in 0..<80 where !done(value) {
+        for _ in 0..<80 {
+            if let value = try? await read(), done(value) { return value }
             try await Task.sleep(for: .milliseconds(100))
-            value = try await read()
         }
-        return value
+        return try await read()
     }
 
     private func eventTypes(_ employeeAccessId: String) async throws -> [String] {
@@ -218,12 +226,59 @@ struct GrantScopeHoldersIntegrationTests {
     }
 
     @Test func holders_endpoint_unknown_permission_is_empty_and_blank_is_422() async throws {
-        #expect(try await holders("Nope.NoSuchPermission.\(UUID().uuidString)").isEmpty)
+        // 沒有人持有過的權限：stream 不存在，這台的投影在跑、已追上 → 200 []（別的 suite 正在寫入時 progress 可能短暫不到 100，重試）
+        #expect(try await eventually({ try await holders("Nope.NoSuchPermission.\(UUID().uuidString)") }, until: { _ in true }).isEmpty)
         for blank in ["", "  "] {
             let output = try await handler().getPermissionGrantScopeHolders(.init(query: .init(permission: blank)))
             guard case .unprocessableContent(let response) = output else { Issue.record("expected 422, got \(output)"); continue }
             #expect(try response.body.json.error == .invalidPayload)
         }
+    }
+
+    // stream 不存在時：投影存在、在跑、已追上才回 []；不存在、停掉、還沒追上、查不到狀態都 503（不能當成「沒有人」）。
+    @Test func holders_endpoint_missing_stream_is_503_unless_projection_caught_up() async throws {
+        let unknown = "Nope.NoSuchPermission.\(UUID().uuidString)"
+        let notReady: [StubProjectionStatusReader] = [.missing, .stopped, .faulted, .catchingUp, .justStarted, .unreachable]
+        for reader in notReady {
+            let output = try await handler(projectionStatus: reader).getPermissionGrantScopeHolders(.init(query: .init(permission: unknown)))
+            guard case .serviceUnavailable(let response) = output else { Issue.record("expected 503, got \(output)"); continue }
+            #expect(try response.body.json.error == .serviceUnavailable)
+            #expect(await reader.queried == [GetPermissionGrantScopeHoldersApplicationService.projectionName])
+        }
+        let caughtUp = StubProjectionStatusReader.caughtUp
+        let output = try await handler(projectionStatus: caughtUp).getPermissionGrantScopeHolders(.init(query: .init(permission: unknown)))
+        guard case .ok(let ok) = output else { Issue.record("expected 200, got \(output)"); return }
+        #expect(try ok.body.json.isEmpty)
+    }
+
+    // stream 存在時照讀模型回，不問投影狀態（投影狀態只在 stream 不存在時才查）。
+    @Test func holders_endpoint_existing_stream_does_not_query_projection_status() async throws {
+        try await withTestBundle(client: kdbClient) { bundle in
+            let p = Self.scopedPermission()
+            let ea = await bundle.generateAggregateRootId(for: EmployeeAccess.self)
+            let userId = await bundle.generateId(for: "userId")
+            try await seedActiveProfile(employeeAccessId: ea, userId: userId, operatorId: "op", repository: repository)
+            expectOK(try await grant(handler([p]), ea, userId, [p], [p: [.ownDepartment]]))
+            #expect(try await eventually({ try await holders(p) }, until: { $0[userId] != nil })[userId] == [.ownDepartment])
+
+            let missing = StubProjectionStatusReader.missing
+            let output = try await handler(projectionStatus: missing).getPermissionGrantScopeHolders(.init(query: .init(permission: p)))
+            guard case .ok(let ok) = output else { Issue.record("expected 200, got \(output)"); return }
+            #expect(try ok.body.json.map(\.userId) == [userId])
+            #expect(await missing.queried.isEmpty)
+        }
+    }
+
+    // 真的 KurrentDB：共用的投影查得到狀態（在跑、追上），不存在的投影回 nil。只讀狀態，不動投影。
+    @Test func kurrent_projection_status_reader_reads_existing_and_missing_projection() async throws {
+        let reader = KurrentProjectionStatusReader(kdbClient: kdbClient)
+        let name = GetPermissionGrantScopeHoldersApplicationService.projectionName
+        let status = try await eventually({ try await reader.status(ofProjection: name) },
+                                          until: { $0?.isRunning == true && ($0?.progress ?? 0) >= 100 })
+        #expect(status?.isRunning == true)
+        #expect(status?.status == "Running")
+        #expect((status?.progress ?? 0) >= 100)
+        #expect(try await reader.status(ofProjection: "IAM_NoSuchProjection-\(UUID().uuidString)") == nil)
     }
 
     // 建檔是重設起點：後一次建檔之前的授權不再持有，反查也不列（投影把建檔連到他持有的權限的 stream）。

@@ -14,6 +14,8 @@
 // 部署：新建（POST /projections/continuous?name=IAM_PermissionGrantScopeHolders&type=js&enabled=true&emit=true&trackemittedstreams=true），
 // 不影響既有投影；建好後要等它追上 $ce-IAMEmployeeAccess（看 /projection/IAM_PermissionGrantScopeHolders 的 progress）
 // 再起 OC、OpportunityPLForwarder。不要用 scripts/projection.sh 部署正式環境（它會先刪再建所有投影，重建期間全員 403）。
+// 投影名稱寫死在 GetPermissionGrantScopeHoldersApplicationService.projectionName：某個權限的 stream 不存在時，反查會問這支投影
+// 的狀態，不存在、沒在跑、還沒追上都回 503（不回空陣列）。改名要兩邊一起改。
 fromStreams(["$ce-IAMEmployeeAccess"])
 .partitionBy(function (event) {
     // 沒有 userId 的事件（例如刪除事件）不進任何人的分區；下面的 handler 不會處理它們。

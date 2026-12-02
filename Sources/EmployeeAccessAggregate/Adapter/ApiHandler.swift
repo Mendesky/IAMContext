@@ -20,19 +20,24 @@ package struct ApiHandler: APIProtocol {
     package let debugOverrideGrantScopes: [PermissionGrantScopes]?
     /// 哪些權限是範圍化的、允許哪些範圍種類。IAMContextServer 從權限清單建好注入（2026-11-25 設計文件 D7）。
     private let grantScopePolicy: GrantScopePolicy
+    /// 反查讀模型的 stream 不存在時查投影狀態用（見 GetPermissionGrantScopeHoldersApplicationService）。
+    private let projectionStatusReader: any ProjectionStatusReader
 
+    /// - Parameter projectionStatusReader: nil＝用 KurrentDB（`KurrentProjectionStatusReader`）；測試可注入假的狀態。
     package init(
         kdbClient: KurrentDBClient,
         roleDirectory: RoleDirectory,
         grantScopePolicy: GrantScopePolicy,
         debugOverridePermissions: [String]? = nil,
-        debugOverrideGrantScopes: [PermissionGrantScopes]? = nil
+        debugOverrideGrantScopes: [PermissionGrantScopes]? = nil,
+        projectionStatusReader: (any ProjectionStatusReader)? = nil
     ) {
         self.kdbClient = kdbClient
         self.roleDirectory = roleDirectory
         self.grantScopePolicy = grantScopePolicy
         self.debugOverridePermissions = debugOverridePermissions
         self.debugOverrideGrantScopes = debugOverrideGrantScopes
+        self.projectionStatusReader = projectionStatusReader ?? KurrentProjectionStatusReader(kdbClient: kdbClient)
     }
 
     private func mapToApiError(_ error: Error) -> Components.Schemas.EmployeeAccessApiError? {
@@ -319,7 +324,8 @@ package struct ApiHandler: APIProtocol {
             return .unprocessableContent(.init(body: .json(.init(error: .invalidPayload))))
         }
         // 刻意不接 IAM_DEBUG_FULL_PERMISSIONS（同 getPermissionHolders、permission-holder-check）：反查不受除錯模式影響。
-        let service = GetPermissionGrantScopeHoldersApplicationService(kdbClient: kdbClient)
+        // 投影不存在、沒在跑、還沒追上（ProjectionNotReadyError）跟其他讀取失敗一樣落到下面的 503，不回空陣列。
+        let service = GetPermissionGrantScopeHoldersApplicationService(kdbClient: kdbClient, projectionStatus: projectionStatusReader)
         do {
             let output = try await service.execute(input: .init(permission: input.query.permission))
             return .ok(.init(body: .json(output.map {

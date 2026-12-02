@@ -25,6 +25,7 @@ TO_TAIPEI = bf.OC + "Handover.AllocateToTaipei"
 ORG = "organization"
 OWN = [{"type": ORG, "kind": "ownDepartment"}]
 TAICHUNG = [{"type": ORG, "kind": "firms", "values": ["47575385"]}]
+SHEN3 = [{"type": ORG, "kind": "departments", "values": ["47575385/審3"]}]
 
 
 def org(kinds):
@@ -232,6 +233,21 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(len(reasons), 2)
         self.assertTrue(all(r["action"] == "anomaly" for r in rows if r["permission"] == ASM))
 
+    def test_allocator_without_belonging_is_anomaly_and_overrides_decide(self):
+        # 有 AllocateTo<所>、沒有歸屬：照規則不寫（以前連一列都沒有），列異常交給人決定
+        rows = self.plan(user("w", [AD, TO_TAICHUNG, FOR_TAICHUNG]), staff("w"))
+        self.assertEqual(actions(rows, EBM), [("anomaly", None)])
+        reason = next(r["reason"] for r in rows if r["permission"] == EBM)
+        self.assertIn("AllocateTo", reason)
+        self.assertIn("47575385", reason)
+        # 人決定要授予：--overrides 指定範圍 → grant；決定不給：null → skip-override
+        self.assertEqual(actions(self.plan(user("w", [AD, TO_TAICHUNG]), staff("w"), overrides={"w": {EBM: TAICHUNG}}), EBM),
+                         [("grant", TAICHUNG)])
+        self.assertEqual(actions(self.plan(user("w", [AD, TO_TAICHUNG]), staff("w"), overrides={"w": {EBM: None}}), EBM),
+                         [("skip-override", None)])
+        # 沒有 AllocateTo、也沒有歸屬：跟以前一樣不列
+        self.assertEqual(actions(self.plan(user("m", [GA]), staff("m")), EBM), [])
+
     def test_allocator_belonging_uses_allocate_to_firms(self):
         rows = self.plan(user("w", [AD, EBM, TO_TAICHUNG, TO_TAIPEI, FOR_TAICHUNG]), staff("w"))
         self.assertEqual(actions(rows, EBM), [("changeScope", [{"type": ORG, "kind": "firms", "values": ["47575385", "88183980"]}])])
@@ -376,6 +392,84 @@ class VerifyTests(unittest.TestCase):
     def test_consistent_state_passes(self):
         checks = bf.verify_state(self.users, self.roster, CATALOG, self.endpoint())
         self.assertEqual([c["name"] for c in checks if not c["ok"]], [])
+
+    def check(self, overrides=None, endpoint=None):
+        checks = bf.verify_state(self.users, self.roster, CATALOG, endpoint if endpoint is not None else self.endpoint(), overrides)
+        return {c["name"][:1]: c for c in checks}
+
+    def failed(self, overrides=None, endpoint=None):
+        return {k for k, c in self.check(overrides, endpoint).items() if not c["ok"]}
+
+    def test_override_narrowing_allocator_belonging_passes(self):
+        # 演練的情況：分配人員的歸屬用 --overrides 縮成一組。以前第 5 項一定不過（假警報）
+        self.users["wu"]["apiScopes"][EBM] = SHEN3
+        self.assertEqual(self.failed(), {"5"})
+        checks = self.check({"wu": {EBM: SHEN3}})
+        self.assertEqual({k for k, c in checks.items() if not c["ok"]}, set())
+        self.assertTrue(any("--overrides" in n for n in checks["5"]["notes"]))
+        self.assertEqual(checks["7"]["overrides"], 1)
+        # 覆寫是預期值：寫進去的跟覆寫不同 → 第 7 項不過（第 5 項不再拿規則比）
+        self.assertEqual(self.failed({"wu": {EBM: [{"type": ORG, "kind": "departments", "values": ["47575385/審1"]}]}}), {"7"})
+        # 覆寫的範圍不合法（plan 列異常、沒寫）→ 第 7 項不過
+        self.assertEqual(self.failed({"wu": {EBM: [{"type": ORG, "kind": "company"}]}}), {"7"})
+
+    def test_null_override_skips_that_user_and_permission(self):
+        self.users["wu"]["apiScopes"][EBM] = SHEN3                 # 5
+        self.users["member"]["apiScopes"] = {}                      # 1、3（看註記沒有範圍）
+        self.users["leader"]["effective"].discard(DOA)              # 4（組長∧劃記卻沒有刪別人的註記）
+        endpoint = self.endpoint()
+        self.assertEqual(self.failed(endpoint=endpoint), {"1", "3", "4", "5"})
+        skips = {"wu": {EBM: None}, "member": {GA: None}, "leader": {DOA: None}}
+        self.assertEqual(self.failed(skips, endpoint), set())
+        # 只略過那一個權限：同一個人別的權限照查
+        self.assertEqual(self.failed({"wu": {EBM: None}, "member": {GA: None}}, endpoint), {"4"})
+
+    def test_override_granting_delete_others_to_non_leader(self):
+        # 人決定給非組長刪別人的註記（plan 照覆寫授予）：第 4 項不再說「不是組長∧劃記」，改由第 7 項驗範圍
+        self.users["member"]["effective"].add(DOA)
+        self.users["member"]["apiScopes"][DOA] = OWN
+        self.assertEqual(self.failed(), {"4"})
+        self.assertEqual(self.failed({"member": {DOA: OWN}}), set())
+
+    def test_allocator_without_belonging_is_noted_not_failed(self):
+        # plan 列異常交給人決定的情況：verify 只列註記、不算不過
+        self.users["wu"] = user("wu", [AD, TO_TAICHUNG, FOR_TAICHUNG])
+        checks = self.check()
+        self.assertEqual({k for k, c in checks.items() if not c["ok"]}, set())
+        self.assertTrue(any("沒有歸屬" in n for n in checks["5"]["notes"]))
+        self.assertEqual(checks["5"]["allocators"], [{"userId": "wu", "name": "吳岱芸", EBM: None}])
+        # 除非 --overrides 說要給：沒有寫入 → 第 7 項不過
+        self.assertEqual(self.failed({"wu": {EBM: TAICHUNG}}), {"7"})
+
+    def test_leader_who_is_also_allocator_is_noted_on_check_5(self):
+        self.users["leader"]["effective"].add(TO_TAICHUNG)          # 組長又是分配人員：plan 列異常
+        checks = self.check()
+        self.assertTrue(checks["5"]["ok"])
+        self.assertTrue(any("組長又是分配人員" in n for n in checks["5"]["notes"]))
+
+    def test_out_of_service_users_are_not_checked(self):
+        # 名冊上停用的人：plan 列異常不寫，verify 第 1、3、4、5 項也不查（以前第 4、5 項會不過）
+        self.roster = bf.Roster([staff("leader", "47575385", "審1"), staff("member", "47575385", "審1"),
+                                 staff("wu", "47575385", "分配", name="吳岱芸", active=False),
+                                 staff("old", "47575385", "審1", active=False)])
+        self.users["wu"]["apiScopes"] = {}
+        self.users["old"] = user("old", [ASM, MH, EBM, GA], scopes={EBM: OWN, GA: OWN})   # 組長∧劃記，但已停用、沒授予
+        endpoint = self.endpoint()
+        checks = self.check(endpoint=endpoint)
+        self.assertEqual({k for k, c in checks.items() if not c["ok"]}, set())
+        self.assertTrue(any("不在名冊或已停用" in n for n in checks["5"]["notes"]))
+
+    def test_overrides_for_other_permissions_or_unknown_users_stop_like_plan(self):
+        # 寫錯的覆寫（沒掃到的人、補範圍以外的權限）不默默略過：verify 跟 plan 一樣直接停
+        for overrides, expected in [({"ghost": {GA: OWN}}, "ghost"),
+                                    ({"leader": {bf.MANAGER_DASHBOARD: [{"type": ORG, "kind": "company"}]}}, bf.MANAGER_DASHBOARD)]:
+            with self.assertRaises(bf.Fatal) as raised:
+                self.check(overrides)
+            self.assertIn(expected, str(raised.exception))
+            with self.assertRaises(bf.Fatal):
+                bf.build_plan(self.users, self.roster, overrides, CATALOG)
+        # 寫對的照常
+        self.assertEqual(self.failed({"leader": {GA: None}}), set())
 
     def test_each_check_catches_its_problem(self):
         endpoint = self.endpoint()

@@ -80,7 +80,7 @@ console 要重產權限清單：上面這些權限授權時一定要選範圍，
 | `GET /employee-access/permissions/{userId}/grant-scopes` | 回 `[{ "permission", "grantScopes": [範圍, …] }]`，只列有範圍的權限、依權限名稱排序。尚未建檔回 404 |
 | gRPC `IAMContext.PermissionsService/GetPermissionGrantScopes` | 同上；尚未建檔回空清單（同 `GetPermissions`）。proto 見 `proto/PermissionsService.proto`；只有要讀範圍的服務需要更新 proto 副本 |
 | `GET /employee-access/permissions/{userId}`、gRPC `GetPermissions` | **不變**，仍只回權限名稱。範圍不會編進權限名稱 |
-| `GET /employee-access/permission-grant-scope-holders?permission=<rawValue>`（新，反查） | 回 `[{ "userId", "grantScopes": [範圍, …] }]`，每一項範圍是 `{ type, kind, values }`（同上）：目前直接持有這個權限、而且至少有一項完整範圍（有類型、種類）的人，依 userId 排序；不完整的項目略過、還沒有範圍的人不列；不認得的類型、種類照樣回，由呼叫端略過；沒有人回 `[]`。`permission` 空白回 422 `invalidPayload`，讀取失敗回 503。不用管理員 token。不受 `IAM_DEBUG_FULL_PERMISSIONS` 影響。HTTP 而已，沒有 gRPC |
+| `GET /employee-access/permission-grant-scope-holders?permission=<rawValue>`（新，反查） | 回 `[{ "userId", "grantScopes": [範圍, …] }]`，每一項範圍是 `{ type, kind, values }`（同上）：目前直接持有這個權限、而且至少有一項完整範圍（有類型、種類）的人，依 userId 排序；不完整的項目略過、還沒有範圍的人不列；不認得的類型、種類照樣回，由呼叫端略過；沒有人回 `[]`。`permission` 空白回 422 `invalidPayload`，讀取失敗回 503；投影 `IAM_PermissionGrantScopeHolders` 不存在、沒在跑、還沒追上時也回 503（見下）。不用管理員 token。不受 `IAM_DEBUG_FULL_PERMISSIONS` 影響。HTTP 而已，沒有 gRPC |
 
 反查怎麼用（OC、OpportunityPLForwarder）：
 
@@ -88,6 +88,8 @@ console 要重產權限清單：上面這些權限授權時一定要選範圍，
 - `ownFirm`／`ownDepartment` 是標記，IAM 不解析。呼叫端在查詢當下用 StaffContext 名冊把它換成那個人今天的所、組；名冊上找不到（離職、帳號沒綁）就當成什麼都不涵蓋。不要用 IAM 員工身上的 firm／department。
 - 判斷「範圍涵蓋（所 F, 組 D）」：`company` 全部；`firms` 的 `values` 含 F（所統編）；`departments` 的 `values` 含「F/D」（從第一個 `/` 切開）；`ownFirm` 名冊上的所＝F；`ownDepartment` 名冊上的（所, 組）＝（F, D）。不認得的種類略過那一項。多項取聯集。
 - 資料來自讀模型（投影 `IAM_PermissionGrantScopeHolders`），**最終一致**：剛授權、改範圍、撤銷通常不到一秒就看得到，但不是同步的。要確認單一個人的現況用 `permissions/{userId}/grant-scopes`。
+- **503 不是「沒有人」**：讀模型裡這個權限的 stream 不存在時，IAM 會先問投影的狀態，只有投影存在、在跑、已追上（progress 100）才回 `[]`；投影還沒建、被停用或刪掉、Faulted、還沒追上，或查不到投影狀態，都回 503 `serviceUnavailable`。呼叫端遇到 503 要丟錯（OC 回 503 `permissionLookupUnavailable`、通知不要當成沒有收件人），不能當成空名單。寫入密集時（例如大批補範圍）投影可能短暫沒追上，沒有人持有過的權限會短暫 503，重試即可。
+- stream 存在時不查投影狀態（每次多一趟 KurrentDB；IAM 其他讀模型也不查）：投影停掉時回停掉當下的名單（過時、不是空的）；刪掉重建、還沒追上時，已經有 stream 的權限會回部分名單。所以投影出問題要靠部署時確認與監控，重建前要先停用到反查的服務（見「部署」）。
 - 一個人有兩條員工檔案時以 userId 合併；後一次建檔是重設起點（跟 getPermissions 一樣）。
 
 `IAM_DEBUG_FULL_PERMISSIONS=1`（本機、測試環境用，正式不開）時，範圍查詢對權限清單上每個範圍化的權限都回它類型的「不限範圍」種類（`grant-scope-types.yaml` 的 `unrestrictedKind`，組織是 `company`；gRPC 帶 `x-iam-debug: 1`），**不管這個權限允許哪些種類**。消費端對每個範圍化權限都要能處理這個種類（當成全部涵蓋），不要假設拿到的種類一定在允許清單裡。
@@ -103,7 +105,7 @@ console 要重產權限清單：上面這些權限授權時一定要選範圍，
 ## 部署（第二階段）
 
 1. IAM 新版上線時：
-   - **新建**投影 `IAM_PermissionGrantScopeHolders`（`projections/IAM_PermissionGrantScopeHoldersProjection.js`）：`POST /projections/continuous?name=IAM_PermissionGrantScopeHolders&type=js&enabled=true&emit=true&trackemittedstreams=true`。新建不影響既有投影；第一次會把歷史事件全部連一次（建檔帶的初始權限、每次授予、撤銷，各連到相關權限的 stream），建好後看 `/projection/IAM_PermissionGrantScopeHolders` 的 progress，**追上 `$ce-IAMEmployeeAccess` 之後才起用到反查的 OC、OpportunityPLForwarder**（還沒追上時反查會少人）。投影以 userId 分區（`partitionBy`），每個人一份分區狀態。
+   - **新建**投影 `IAM_PermissionGrantScopeHolders`（`projections/IAM_PermissionGrantScopeHoldersProjection.js`）：`POST /projections/continuous?name=IAM_PermissionGrantScopeHolders&type=js&enabled=true&emit=true&trackemittedstreams=true`。新建不影響既有投影；第一次會把歷史事件全部連一次（建檔帶的初始權限、每次授予、撤銷，各連到相關權限的 stream），建好後看 `/projection/IAM_PermissionGrantScopeHolders` 的 progress，**追上 `$ce-IAMEmployeeAccess` 之後才起用到反查的 OC、OpportunityPLForwarder**。還沒建、還沒追上時，沒有 stream 的權限反查回 503；已經有 stream 的權限照讀，可能少人（重建也一樣：先停用到反查的服務、刪掉重建、追上再起）。投影以 userId 分區（`partitionBy`），每個人一份分區狀態。
    - `IAM_GetPermissions` 照第一階段原地換查詢（停用 → 換查詢 → 啟用，不重建）。
    - 都不要用 `scripts/projection.sh`（先刪再建，重建期間全員 403）。
 2. 確定 IAM 不會退回 1.8.0 之後（補範圍會寫 `PrivilegeScopeChanged`），用 `scripts/backfill-grant-scopes.py` 補範圍、新授予刪別人的註記：`plan`（唯讀）→ 人看過 plan.csv 與異常 → `apply` → `verify`。寫入的範圍是 `{ type: organization, kind, values }`。每次寫入共用環境都要使用者明說。

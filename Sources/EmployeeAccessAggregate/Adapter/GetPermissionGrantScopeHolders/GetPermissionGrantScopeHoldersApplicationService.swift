@@ -33,15 +33,28 @@ package struct PermissionGrantScopeHolder: Sendable, Equatable {
 /// - `ownFirm`／`ownDepartment` 原樣回標記，由呼叫端用 StaffContext 名冊解析（D11）。IAM 不知道誰在哪個所、組。
 /// - 不受 `IAM_DEBUG_FULL_PERMISSIONS` 影響（同 getPermissionHolders、permission-holder-check）。
 /// - 讀取失敗一律丟錯（HTTP 層回 503）：link 指向的事件解不開、事件型別不在對照表、或不是讀模型列名的四種，
-///   都不略過（權限查詢寧可失敗也不回少算或多算的名單）。stream 不存在＝沒有人持有，回空陣列。
+///   都不略過（權限查詢寧可失敗也不回少算或多算的名單）。
+/// - stream 不存在時先查投影 `IAM_PermissionGrantScopeHolders` 本身：存在、在跑、已追上（progress 100）才回空陣列
+///   （＝沒有人持有）；投影不存在、沒在跑、還沒追上，或查不到投影狀態，都丟錯（HTTP 503）。消費端把空名單當成
+///   「沒有人涵蓋」（OC 分配回 422、通知沒有收件人），投影沒建好時不能回空名單。
+/// - stream 存在時不查投影狀態：每次請求多一趟 KurrentDB（這個 client 每次都開新連線），寫入密集時 progress
+///   短暫不到 100 會讓正常請求 503；IAM 其他讀模型（`IAM_GetPermissions`、`IAM_PermissionHolders`）也不查。
+///   代價：投影停掉時回停掉當下的名單（過時但不是空的），刪掉重建、還沒追上時已經有 stream 的權限回部分名單——
+///   重建要先停用到反查的服務、追上再起（見 docs/integration/2026-11-26-grant-scope-api.md「部署」）。
 package struct GetPermissionGrantScopeHoldersApplicationService: ApplicationService {
     package typealias Input = GetPermissionGrantScopeHoldersApplicationServiceInput
     package typealias Output = [PermissionGrantScopeHolder]
 
-    private let kdbClient: KurrentDBClient
+    /// 建立這份讀模型的投影（`projections/IAM_PermissionGrantScopeHoldersProjection.js`）。
+    package static let projectionName = "IAM_PermissionGrantScopeHolders"
 
-    package init(kdbClient: KurrentDBClient) {
+    private let kdbClient: KurrentDBClient
+    private let projectionStatus: any ProjectionStatusReader
+
+    /// - Parameter projectionStatus: 查投影狀態用；nil＝用 KurrentDB（`KurrentProjectionStatusReader`）。測試可注入假的狀態。
+    package init(kdbClient: KurrentDBClient, projectionStatus: (any ProjectionStatusReader)? = nil) {
         self.kdbClient = kdbClient
+        self.projectionStatus = projectionStatus ?? KurrentProjectionStatusReader(kdbClient: kdbClient)
     }
 
     package func execute(input: Input) async throws -> Output {
@@ -50,7 +63,11 @@ package struct GetPermissionGrantScopeHoldersApplicationService: ApplicationServ
         )
         let projectorInput = GetPermissionGrantScopeHoldersInput(permission: input.permission)
         guard var readModel = try presenter.buildReadModel(input: projectorInput) else { return [] }
-        let events = try await readEvents(streamName: GetPermissionGrantScopeHoldersPresenter.getStreamName(id: input.permission))
+        guard let events = try await readEvents(streamName: GetPermissionGrantScopeHoldersPresenter.getStreamName(id: input.permission)) else {
+            // stream 不存在：投影確定已追上才代表「沒有人持有」，否則 requireCaughtUp 丟錯（503）。
+            try await projectionStatus.requireCaughtUp(projection: Self.projectionName)
+            return []
+        }
         try presenter.apply(readModel: &readModel, events: events)
         return Self.listing(readModel)
     }
@@ -65,7 +82,8 @@ package struct GetPermissionGrantScopeHoldersApplicationService: ApplicationServ
     }
 
     /// 依 stream 順序（＝投影處理 `$ce-IAMEmployeeAccess` 的順序，即寫入順序）讀出事件。fail-closed，錯誤型別與時間軸讀取共用。
-    private func readEvents(streamName: String) async throws -> [any DomainEvent] {
+    /// stream 不存在回 nil（要不要當成「沒有人」由呼叫端看投影狀態決定）。
+    private func readEvents(streamName: String) async throws -> [any DomainEvent]? {
         let mapper = EmployeeAccessAggregateEventMapper()
         var events: [any DomainEvent] = []
         do {
@@ -91,7 +109,7 @@ package struct GetPermissionGrantScopeHoldersApplicationService: ApplicationServ
                 }
             }
         } catch KurrentError.resourceNotFound(_) {
-            return []
+            return nil
         }
         return events
     }

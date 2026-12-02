@@ -255,6 +255,7 @@ OpportunityContext 的管理者看板要決定「誰能看、看到哪裡」（�
 - **範圍種類往後加也不能壞**（D9）。
 - **投影**：`IAM_GetPermissions` 要多連結 `PrivilegeScopeChanged`。部署方式：停用 → 換查詢（`PUT /projection/IAM_GetPermissions/query?type=js&emit=true`）→ 啟用，進度保留、不重建；這個型別上線前沒有任何歷史事件，不用 reset（2026-11-26 在本機測試庫 2117 演練過）。不能用 `scripts/projection.sh`（先刪再建，重建期間全員 403）。IAM 的 `GetPermissions` 讀取模型也要列入這個事件（no-op），否則 DDDKit presenter 遇到沒列名的事件會中止整段重播。`IAM_PermissionHolders` 只看授予與撤銷，不用改。
 - **反查讀模型（第二階段）是新的投影 `IAM_PermissionGrantScopeHolders`**：新建（不是原地改；不影響既有投影），建好後等它追上 `$ce-IAMEmployeeAccess` 才起用到它的 OC、OpportunityPLForwarder。以 userId 分區（`partitionBy`），分區狀態只記這個人目前直接持有的權限，讓「後一次建檔重設」能連到他持有的每個權限的 stream；折疊規則＝時間軸只看一個權限、不看角色（`PermissionGrantScopeHoldersReadModel`）。跟時間軸唯一的差別：權限標成範圍化之前就放進角色、又直接授予帶範圍、之後撤銷那個角色時，時間軸會連直接授予一起拿掉、讀模型不會（正式環境沒有角色；撤銷那個直接授予就一致）。部署同樣不能用 `scripts/projection.sh`。
+  反查遇到某個權限的 stream 不存在時，先問這支投影的狀態：存在、在跑、已追上（progress 100）才回 `[]`，投影不存在、沒在跑、還沒追上都回 503（2026-12-02 本機演練發現投影還沒建時回 200 `[]`，消費端當成「沒有人涵蓋」：分配全部 422、通知沒有收件人）。stream 存在時不查（每次多一趟、寫入密集時會誤判；IAM 其他讀模型也不查），所以投影停掉時回停掉當下的名單，刪掉重建、還沒追上時已有 stream 的權限回部分名單——重建前要先停用到反查的服務。
 - **權限清單改了範圍種類**：舊版 IAM（1.8.0）讀到權限清單不影響（它不讀 `grantScope`）；新版上線後，授予看註記、刪別人的註記、歸屬時一定要帶範圍（分配、負責的所：第三階段，另一個 PR；console 要先重產權限清單），而且含這些權限的角色不能再指派（D13；正式環境沒有角色）。
 - 不用角色，「時間軸合併員工與角色事件，要在 KurrentDB 26.1 跑整合測試 #24」不再是這次的前置。
 
@@ -298,4 +299,5 @@ OpportunityContext 的管理者看板要決定「誰能看、看到哪裡」（�
 - 2026-11-26：正式環境掃描後，註記也改成帶範圍；訪談表資料照現在、這次不處理；權限與範圍一律後端驗；`AssignDepartment` 與 `AllocateTo<所>` 合成一個「分配」權限、`AllocateFor` 收成一個「負責的所」，分配人員比對案件的報價單位。
 - 2026-11-26：第二、三階段 IAM 部分的決定：名稱與範圍種類（看註記、刪別人的註記這一版只開放本人的組，D17）；反查由 IAM 讀模型回持有人和範圍、消費端用名冊解析本人的所／組（D14 定案）；通知給最近的一層（D18）；P6 保留（D19）；兩條員工檔案的人改範圍、撤銷以 userId 合併判斷（D20）；分配時順便歸屬要檢查操作者的歸屬範圍（D21）。補範圍改用 `scripts/backfill-grant-scopes.py`（本機 2117 演練過）；`scripts/grant-allocate-to.py` 停用屬第三階段（另一個 PR）。
 - 2026-11-27：使用者提出範圍要像標籤、先有類型，以後有別的資料層權限才好擴充；改成每一項 `{ type, kind, values }`，類型定義放 `grant-scope-types.yaml`，目前只有組織（D22）。
+- 2026-12-02：本機演練後修正：反查在投影不存在、沒在跑、還沒追上時回 503，不再回 `[]`（見「退版與部署」）；`backfill-grant-scopes.py verify` 接受 `--overrides`（跟 plan 用同一份預期值），plan 對「有 `AllocateTo<所>` 沒有歸屬」列異常、verify 只列註記。
 - 2026-12-01：第二階段的 IAM 部分（歸屬、看註記、刪別人的註記帶範圍，`AssignStaffMember` 標停用，反查讀模型與端點，D20 合併判斷）改成 D22 的格式（權限清單 `grantScope`、每一項範圍 `{ type, kind, values }`、反查回傳的每一項都帶 `type`）；第三階段（`AssignDepartment` 帶範圍、新權限 `AllocateFor`、12 個 `AllocateTo<所>`／`AllocateFor<所>` 標停用、`scripts/grant-allocate-to.py` 停用、補範圍腳本的分配與負責的所）拆到另一個 PR。

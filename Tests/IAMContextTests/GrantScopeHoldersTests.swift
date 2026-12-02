@@ -344,3 +344,64 @@ extension GrantScopeHoldersTests {
         }
     }
 }
+
+// MARK: - 反查的 stream 不存在時：投影存在、在跑、已追上才回空名單
+
+/// 假的投影狀態（記下被問了幾次）。`status` 為 nil＝投影不存在；`failure` 有值＝查詢本身失敗。
+actor StubProjectionStatusReader: ProjectionStatusReader {
+    struct QueryFailed: Error {}
+
+    private let result: ProjectionStatus?
+    private let failure: (any Error)?
+    private(set) var queried: [String] = []
+
+    init(_ result: ProjectionStatus?, failure: (any Error)? = nil) {
+        self.result = result
+        self.failure = failure
+    }
+
+    static var missing: StubProjectionStatusReader { .init(nil) }
+    static var stopped: StubProjectionStatusReader { .init(.init(isRunning: false, progress: 100, status: "Stopped")) }
+    static var faulted: StubProjectionStatusReader { .init(.init(isRunning: false, progress: 42.5, status: "Faulted")) }
+    static var catchingUp: StubProjectionStatusReader { .init(.init(isRunning: true, progress: 42.5, status: "Running")) }
+    static var justStarted: StubProjectionStatusReader { .init(.init(isRunning: true, progress: -1, status: "Running")) }
+    static var caughtUp: StubProjectionStatusReader { .init(.init(isRunning: true, progress: 100, status: "Running")) }
+    static var unreachable: StubProjectionStatusReader { .init(nil, failure: QueryFailed()) }
+
+    func status(ofProjection name: String) async throws -> ProjectionStatus? {
+        queried.append(name)
+        if let failure { throw failure }
+        return result
+    }
+}
+
+extension GrantScopeHoldersTests {
+    @Test func require_caught_up_throws_unless_projection_exists_runs_and_caught_up() async throws {
+        let name = GetPermissionGrantScopeHoldersApplicationService.projectionName
+        #expect(name == "IAM_PermissionGrantScopeHolders")
+
+        let cases: [(StubProjectionStatusReader, ProjectionNotReadyError)] = [
+            (.missing, .missing(projection: name)),
+            (.stopped, .notRunning(projection: name, status: "Stopped")),
+            (.faulted, .notRunning(projection: name, status: "Faulted")),
+            (.catchingUp, .catchingUp(projection: name, progress: 42.5)),
+            (.justStarted, .catchingUp(projection: name, progress: -1)),
+        ]
+        for (reader, expected) in cases {
+            let error = await #expect(throws: ProjectionNotReadyError.self) {
+                try await reader.requireCaughtUp(projection: name)
+            }
+            #expect(error == expected)
+            #expect(await reader.queried == [name])
+        }
+
+        // 查不到投影狀態（連線等）照原樣丟錯，不當成已追上
+        await #expect(throws: StubProjectionStatusReader.QueryFailed.self) {
+            try await StubProjectionStatusReader.unreachable.requireCaughtUp(projection: name)
+        }
+
+        let caughtUp = StubProjectionStatusReader.caughtUp
+        try await caughtUp.requireCaughtUp(projection: name)
+        #expect(await caughtUp.queried == [name])
+    }
+}
