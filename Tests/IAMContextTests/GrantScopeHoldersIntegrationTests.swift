@@ -9,7 +9,7 @@ import IAMContextShared
 import IAMPermissionCatalog
 @testable import IAMContextServer
 
-// 第二階段的整合測試（需要 KurrentDB；用 ESDB_TEST_URL 指到測試用的 DB）。
+// 第二、三階段的整合測試（需要 KurrentDB；用 ESDB_TEST_URL 指到測試用的 DB）。
 // 設計：docs/discussions/2026-11-25-scoped-permission-grant.md（D14 反查、D20 兩條員工 stream）。
 //
 // 需要的投影：IAM_GetPermissions、IAM_PermissionHolders、IAM_PermissionGrantScopeHolders（CI 由 scripts/projection.sh 部署）。
@@ -406,16 +406,26 @@ struct GrantScopeHoldersIntegrationTests {
             let getAnnotations = "OpportunityContext.Annotating.GetAnnotations"
             let deleteOthers = "OpportunityContext.Annotating.DeleteOthersAnnotations"
             let belong = "OpportunityContext.Handover.EditBelongedMember"
+            let assignDepartment = "OpportunityContext.Handover.AssignDepartment"
+            let allocateFor = "OpportunityContext.Handover.AllocateFor"
             let ea = await bundle.generateAggregateRootId(for: EmployeeAccess.self)
             let userId = await bundle.generateId(for: "userId")
             try await seedActiveProfile(employeeAccessId: ea, userId: userId, operatorId: "op", repository: repository)
 
             try expect422(try await grant(sut, ea, userId, [getAnnotations]), .grantScopeRequired)
             try expect422(try await grant(sut, ea, userId, [deleteOthers], [deleteOthers: [.firms(["47575385"])]]), .grantScopeKindNotAllowed)
-            expectOK(try await grant(sut, ea, userId, [getAnnotations, deleteOthers, belong],
-                                     [getAnnotations: [.ownDepartment], deleteOthers: [.ownDepartment], belong: [.firms(["47575385"])]]))
+            // 第三階段：分配一定要帶範圍、不能選指定組；負責的所不能選全公司
+            try expect422(try await grant(sut, ea, userId, [assignDepartment]), .grantScopeRequired)
+            try expect422(try await grant(sut, ea, userId, [assignDepartment], [assignDepartment: [.departments(["47575385/審1"])]]),
+                          .grantScopeKindNotAllowed)
+            try expect422(try await grant(sut, ea, userId, [allocateFor], [allocateFor: [.company]]), .grantScopeKindNotAllowed)
+            let expected: [String: [GrantScope]] = [
+                getAnnotations: [.ownDepartment], deleteOthers: [.ownDepartment], belong: [.firms(["47575385"])],
+                assignDepartment: [.firms(["47575385"])], allocateFor: [.firms(["47575385"])],
+            ]
+            expectOK(try await grant(sut, ea, userId, [getAnnotations, deleteOthers, belong, assignDepartment, allocateFor], expected))
             let access = try await timeline.mergedAccess(userId: userId, employeeAccessId: ea)
-            #expect(access.grantScopes == [getAnnotations: [.ownDepartment], deleteOthers: [.ownDepartment], belong: [.firms(["47575385"])]])
+            #expect(access.grantScopes == expected)
 
             // 指派含範圍化權限的角色：擋
             let roleId = await bundle.generateId(for: "roleId")
@@ -426,7 +436,7 @@ struct GrantScopeHoldersIntegrationTests {
             guard case .unprocessableContent(let assignResponse) = assign else { Issue.record("expected 422, got \(assign)"); return }
             #expect(try assignResponse.body.json.error == .roleContainsScopedPermission)
 
-            // 角色加範圍化的權限：擋；停用的組長權限（不是範圍化的）照舊可以。分配、負責的所是第三階段，這裡不測
+            // 角色加範圍化的權限：擋；停用的組長權限、12 個 AllocateTo<所>／AllocateFor<所>（不是範圍化的）照舊可以
             let roleApi = RoleAggregate.ApiHandler(kdbClient: kdbClient, grantScopePolicy: policy)
             let created = try await roleApi.createRole(.init(
                 headers: .init(operatorId: "op"),
@@ -434,7 +444,7 @@ struct GrantScopeHoldersIntegrationTests {
             ))
             guard case .ok(let ok) = created else { Issue.record("expected 200, got \(created)"); return }
             let newRoleId = try ok.body.json.roleId
-            for permission in [getAnnotations, deleteOthers, belong] {
+            for permission in [getAnnotations, deleteOthers, belong, assignDepartment, allocateFor] {
                 let output = try await roleApi.addPermissions(.init(
                     path: .init(roleId: newRoleId), headers: .init(operatorId: "op"),
                     body: .json(.init(permissions: [permission]))
@@ -444,7 +454,9 @@ struct GrantScopeHoldersIntegrationTests {
             }
             let retired = try await roleApi.addPermissions(.init(
                 path: .init(roleId: newRoleId), headers: .init(operatorId: "op"),
-                body: .json(.init(permissions: ["OpportunityContext.Handover.AssignStaffMember"]))
+                body: .json(.init(permissions: ["OpportunityContext.Handover.AssignStaffMember",
+                                                "OpportunityContext.Handover.AllocateToTaichung",
+                                                "OpportunityContext.Handover.AllocateForTaichung"]))
             ))
             guard case .ok = retired else { Issue.record("expected 200, got \(retired)"); return }
         }

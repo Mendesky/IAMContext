@@ -5,15 +5,15 @@ import IAMContextShared
 import IAMPermissionCatalog
 @testable import IAMContextServer
 
-// 第二階段（歸屬、註記、移除組長）的純函式測試，不需要 KurrentDB：權限清單上的範圍化權限、
+// 第二、三階段（歸屬、註記、移除組長；分配、負責的所）的純函式測試，不需要 KurrentDB：權限清單上的範圍化權限、
 // 合併時間軸的「直接持有」、反查讀模型的折疊（跟 PermissionTimeline 逐案比對）。
-// 設計：docs/discussions/2026-11-25-scoped-permission-grant.md。第三階段（分配、負責的所）另一個 PR。
+// 設計：docs/discussions/2026-11-25-scoped-permission-grant.md。
 
 @Suite struct GrantScopeHoldersTests {}
 
 private let editBelongedMember = "OpportunityContext.Handover.EditBelongedMember"
 private let assignDepartment = "OpportunityContext.Handover.AssignDepartment"
-/// 第三階段的新權限（這一版的權限清單沒有）。
+/// 負責的所（第三階段新增，6 個 AllocateFor<所> 收成一個）。
 private let allocateFor = "OpportunityContext.Handover.AllocateFor"
 private let assignStaffMember = "OpportunityContext.Handover.AssignStaffMember"
 private let getAnnotations = "OpportunityContext.Annotating.GetAnnotations"
@@ -44,10 +44,19 @@ extension GrantScopeHoldersTests {
         #expect(grantScope(deleteOthersAnnotations)?.kinds == ["ownDepartment"])
         // 新的一條在權限清單裡（rawValue 由 slot＋operationId 組出來）
         #expect(PermissionCatalog.allRawValues.contains(deleteOthersAnnotations))
-        // 第三階段（另一個 PR）：分配照舊不帶範圍、負責的所還沒有
-        #expect(grantScope(assignDepartment) == nil)
+    }
+}
+
+// 第三階段：分配（範圍＝可分到的所）可選全公司、本人的所、指定所；負責的所（新）只能選本人的所、指定所。
+extension GrantScopeHoldersTests {
+    @Test func catalog_scoped_permissions_for_allocation() {
+        #expect(grantScope(assignDepartment)?.type == "organization")
+        #expect(grantScope(assignDepartment)?.kinds == ["company", "ownFirm", "firms"])
+        #expect(grantScope(allocateFor)?.type == "organization")
+        #expect(grantScope(allocateFor)?.kinds == ["ownFirm", "firms"])
         #expect(PermissionCatalog.allRawValues.contains(assignDepartment))
-        #expect(!PermissionCatalog.allRawValues.contains(allocateFor))
+        #expect(PermissionCatalog.allRawValues.contains(allocateFor))
+        #expect(PermissionCatalog.all.first { $0.rawValue == allocateFor }?.slot == "Handover")
     }
 }
 
@@ -60,19 +69,16 @@ extension GrantScopeHoldersTests {
     }
 }
 
-// 退版要用到：停用的組長權限還在權限清單、不是範圍化的權限，說明寫明已停用。
-// 12 個 AllocateTo<所>／AllocateFor<所> 是第三階段（另一個 PR）才停用，這一版照舊在清單上、不帶範圍、不標停用。
+// 退版要用到：停用的組長權限（第二階段）、12 個 AllocateTo<所>／AllocateFor<所>（第三階段）還在權限清單、
+// 不是範圍化的權限，說明寫明已停用。
 extension GrantScopeHoldersTests {
     @Test func catalog_keeps_retired_permissions_unscoped_and_marked() {
-        let info = PermissionCatalog.all.first { $0.rawValue == assignStaffMember }
-        #expect(info != nil, "\(assignStaffMember) missing")
-        #expect(info?.grantScope == nil, "\(assignStaffMember) must stay unscoped")
-        #expect(info?.description?.hasPrefix("已停用（穩定後撤銷並從權限清單移除）") == true)
-        for permission in retiredAllocate {
+        #expect(retiredAllocate.count == 12)
+        for permission in [assignStaffMember] + retiredAllocate {
             let info = PermissionCatalog.all.first { $0.rawValue == permission }
             #expect(info != nil, "\(permission) missing")
             #expect(info?.grantScope == nil, "\(permission) must stay unscoped")
-            #expect(info?.description?.hasPrefix("已停用") == false, "\(permission) is retired in phase three, not here")
+            #expect(info?.description?.hasPrefix("已停用（穩定後撤銷並從權限清單移除）") == true, "\(permission) must be marked retired")
         }
     }
 }
@@ -80,8 +86,10 @@ extension GrantScopeHoldersTests {
 extension GrantScopeHoldersTests {
     @Test func policy_from_catalog_enforces_allowed_kinds_of_new_scoped_permissions() throws {
         // 正式組裝用的那一份（IAMContextServer 從權限清單建）
-        let rules = GrantScopeCatalog.policy.rules(for: [getAnnotations, deleteOthersAnnotations, editBelongedMember, assignDepartment, assignStaffMember])
-        #expect(Set(rules.keys) == [getAnnotations, deleteOthersAnnotations, editBelongedMember])
+        let rules = GrantScopeCatalog.policy.rules(
+            for: [getAnnotations, deleteOthersAnnotations, editBelongedMember, assignDepartment, allocateFor, assignStaffMember] + retiredAllocate
+        )
+        #expect(Set(rules.keys) == [getAnnotations, deleteOthersAnnotations, editBelongedMember, assignDepartment, allocateFor])
 
         // 看註記、刪別人的註記這一版只能選本人的組
         for permission in [getAnnotations, deleteOthersAnnotations] {
@@ -112,11 +120,46 @@ extension GrantScopeHoldersTests {
         )
         #expect(belonging[editBelongedMember]?.allSatisfy { $0.type == "organization" } == true)
         #expect(belonging[editBelongedMember]?.count == 4)
-        // 停用的組長權限、第三階段才帶範圍的分配：這一版都不帶範圍
-        for permission in [assignStaffMember, assignDepartment] {
+        // 停用的組長權限、12 個 AllocateTo<所>／AllocateFor<所>：不帶範圍
+        for permission in [assignStaffMember] + retiredAllocate {
             expectError(.grantScopeNotApplicable) {
-                _ = try GrantScopeRules.validatedGrant(permissions: [permission], grantScopes: [permission: [.ownDepartment]], rules: rules)
+                _ = try GrantScopeRules.validatedGrant(permissions: [permission], grantScopes: [permission: [.ownFirm]], rules: rules)
             }
+        }
+    }
+}
+
+extension GrantScopeHoldersTests {
+    @Test func policy_from_catalog_enforces_allowed_kinds_of_allocation_permissions() throws {
+        let rules = GrantScopeCatalog.policy.rules(for: [assignDepartment, allocateFor])
+
+        // 分配：全公司、本人的所、指定所都可以；本人的組、指定組不行；一定要帶範圍
+        for scope in [GrantScope.company, .ownFirm, .firms(["47575385"])] {
+            #expect(try GrantScopeRules.validatedGrant(permissions: [assignDepartment], grantScopes: [assignDepartment: [scope]], rules: rules)
+                    == [assignDepartment: [scope]])
+        }
+        for scope in [GrantScope.ownDepartment, .departments(["47575385/審1"])] {
+            expectError(.grantScopeKindNotAllowed) {
+                _ = try GrantScopeRules.validatedGrant(permissions: [assignDepartment], grantScopes: [assignDepartment: [scope]], rules: rules)
+            }
+        }
+        expectError(.grantScopeRequired) {
+            _ = try GrantScopeRules.validatedGrant(permissions: [assignDepartment], grantScopes: [:], rules: rules)
+        }
+
+        // 負責的所：本人的所、指定所可以；全公司、指定組、本人的組不行；一定要帶範圍
+        let responsible = try GrantScopeRules.validatedGrant(
+            permissions: [allocateFor], grantScopes: [allocateFor: [.firms(["47575385", "88183980"]), .ownFirm]], rules: rules
+        )
+        #expect(responsible[allocateFor]?.count == 2)
+        #expect(responsible[allocateFor]?.allSatisfy { $0.type == "organization" } == true)
+        for scope in [GrantScope.company, .departments(["47575385/審1"]), .ownDepartment] {
+            expectError(.grantScopeKindNotAllowed) {
+                _ = try GrantScopeRules.validatedGrant(permissions: [allocateFor], grantScopes: [allocateFor: [scope]], rules: rules)
+            }
+        }
+        expectError(.grantScopeRequired) {
+            _ = try GrantScopeRules.validatedGrant(permissions: [allocateFor], grantScopes: [:], rules: rules)
         }
     }
 }

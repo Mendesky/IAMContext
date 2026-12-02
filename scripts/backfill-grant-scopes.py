@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""授權範圍：第二階段的補範圍與新授予（設計 docs/discussions/2026-11-25-scoped-permission-grant.md「轉換順序」）。
+"""授權範圍：第二、三階段的補範圍與新授予（設計 docs/discussions/2026-11-25-scoped-permission-grant.md「轉換順序」）。
 
-權限清單把歸屬、看註記標成範圍化的權限之後，已經持有的人還沒有範圍；各服務改看範圍之前要先幫他們補上，
-另外新授予「刪別人的註記」。手寫腳本，只用 Python 3 標準函式庫。
-第三階段（分配 AssignDepartment、負責的所 AllocateFor）不在這一版，另一個 PR 再加。
+權限清單把歸屬、看註記（第二階段）、分配（第三階段）標成範圍化的權限之後，已經持有的人還沒有範圍；各服務改看範圍之前
+要先幫他們補上，另外新授予「刪別人的註記」（第二階段）、「負責的所」（第三階段）。兩個階段同一版上線，五個權限一起補。
+手寫腳本，只用 Python 3 標準函式庫。
 
 範圍的格式（設計文件 D22）：每一項是 {"type": "organization", "kind": <種類>, "values": [<值>…]}；
 不帶值的種類（ownDepartment 等）沒有 values。指定所的值是所統編，指定組的值是「所統編/組名」。
@@ -21,19 +21,26 @@
                                   持有 AllocateTo<所>（分配人員，吳岱芸）→ [firms：那些所的統編]；都不是 → 異常（不寫）；
                                   持有 AllocateTo<所> 卻沒有歸屬 → 異常（要不要授予由人決定，要授予就用 --overrides）
   刪別人的註記 DeleteOthersAnnotations（新）  同時持有 AssignStaffMember 與 MarkHighlightByTextQuote 的人 → 授予 [ownDepartment]
-  管理者看板不在這裡（另外依明確名單授權）。分配、負責的所是第三階段（另一個 PR）。所別一律統編：總所 01020314、台北 88183980、桃園 41171816、
-  台中 47575385、彰化 82576039、嘉義 47779732。
+  分配 AssignDepartment           持有 AllocateTo<所> → 改範圍為 [firms：那些所的統編]；
+                                  沒有任何 AllocateTo<所> → 異常（現在分不到任何所，要給什麼範圍或撤銷由人決定）；
+                                  持有 AllocateTo<所> 卻沒有分配 → 異常（要不要授予由人決定，要授予就用 --overrides）
+  負責的所 AllocateFor（新）       持有 AllocateFor<所> → 授予 [firms：那些所的統編]；
+                                  已持有負責的所卻沒有任何 AllocateFor<所> → 異常（要給什麼範圍或撤銷由人決定）
+  管理者看板不在這裡（另外依明確名單授權）。所別一律統編：總所 01020314、台北 88183980、桃園 41171816、
+  台中 47575385、彰化 82576039、嘉義 47779732。康達、捷達優沒有 AllocateTo<所>／AllocateFor<所>，規則不會給任何人
+  這兩個統編（報價單位是這兩家的案件，指定分配人員一律不合格）。
   「持有」以 IAM getPermissions（以 userId 合併所有員工檔案的時間軸）為準；要改範圍的權限還要是直接授予的
   （只經角色持有 → 異常）。不在名冊、名冊上已停用的人一律列為異常、不寫（要寫就用 --overrides 指定）。
 
 異常（plan 的 action＝anomaly，不寫入，留給人決定）：只經角色持有、不在名冊／已停用、userId 大小寫對不上
 （名冊 accountId 只有不分大小寫才對得上、或 IAM 有兩個只差大小寫的 userId）、持有 AssignStaffMember 卻沒有
-EditBelongedMember 或沒有 MarkHighlightByTextQuote、持有 AllocateTo<所> 卻沒有 EditBelongedMember、
+EditBelongedMember 或沒有 MarkHighlightByTextQuote、持有 AllocateTo<所> 卻沒有 EditBelongedMember 或沒有
+AssignDepartment、持有 AssignDepartment 卻沒有任何 AllocateTo<所>、持有 AllocateFor 卻沒有任何 AllocateFor<所>、
 同時是組長又是分配人員、持有新權限但不符合規則、--overrides 的範圍不合法。
 
 --overrides（選填）JSON：{ "<userId>": { "<權限 rawValue>": [範圍, …] 或 null } }。給範圍＝這個人這個權限改用指定的目標
 （也可以用來處理異常；每一項都要寫 type、kind，例如 {"type": "organization", "kind": "ownDepartment"}）；
-null＝略過（action＝skip-override）。只能寫這次掃到的人、上面三個權限：寫了沒掃到的 userId（拼錯、大小寫不同、
+null＝略過（action＝skip-override）。只能寫這次掃到的人、上面五個權限：寫了沒掃到的 userId（拼錯、大小寫不同、
 不在 --only-userid-prefix 範圍內）或別的權限，plan、verify 都直接停（結束碼 2），不默默略過。
 verify 也接受 --overrides，請帶 plan 用的同一份：plan 照它寫，verify 就照它驗（見下）。
 
@@ -43,17 +50,22 @@ verify 也接受 --overrides，請帶 plan 用的同一份：plan 照它寫，ve
      以外的人，歸屬範圍涵蓋這一組。
   3. 看註記的持有人，範圍解析出來剛好是自己在名冊上的組。
   4. 刪別人的註記的持有人 ＝ 同時持有 AssignStaffMember 與 MarkHighlightByTextQuote 的人。
-  5. 持有 AllocateTo<所> 的人：歸屬的範圍＝那些所（吳岱芸＝台中 47575385）。分配、負責的所的範圍是第三階段，這裡不查。
+  5. 持有 AllocateTo<所> 的人：歸屬的範圍＝那些所（吳岱芸＝台中 47575385）。
   6. 新的反查端點（permission-grant-scope-holders）跟逐人的範圍查詢一致。
   7. --overrides 指定的範圍都已寫入：每個（人, 權限）都持有、範圍＝指定的（正規化後比）；不合法的覆寫（plan 列成異常、
      沒有寫）算不過。沒帶 --overrides 時這項沒有東西可查。
+  8. 分配 AssignDepartment 的範圍＝他持有的 AllocateTo<所> 的那些所（吳岱芸＝台中 47575385）。
+  9. 負責的所 AllocateFor 的持有人＝持有 AllocateFor<所> 的人，範圍＝那些所（吳岱芸＝台中 47575385）。
   跟 plan 一致的規則：
-  - 有覆寫的（人, 權限）預期值以覆寫為準（第 7 項比），第 1、3、4、5 項不再拿規則去比；null＝略過，不檢查。
+  - 有覆寫的（人, 權限）預期值以覆寫為準（第 7 項比），第 1、3、4、5、8、9 項不再拿規則去比；null＝略過，不檢查。
     第 2、6 項不看覆寫（P6 等價、反查一致是整體性質，覆寫縮了範圍造成某組沒人能歸屬照樣不過）。
-  - 只檢查名冊上在職的人（第 1、3、4、5 項）：不在名冊、已停用的人 plan 列異常不寫，verify 也不查。
+  - 只檢查名冊上在職的人（第 1、3、4、5、8、9 項）：不在名冊、已停用的人 plan 列異常不寫，verify 也不查。
   - 第 5 項：規則推不出目標、plan 列成異常交給人決定的（有 AllocateTo<所> 但沒有歸屬、組長又是分配人員）只列註記，
     不算不過——verify 查的是轉換前後一致，沒有歸屬的人轉換前後都不能歸屬；組長又是分配人員的仍要過第 1 項（有範圍）
     與第 2 項。要他們照某個範圍就用 --overrides 指定，第 7 項會驗。
+  - 第 8、9 項同第 5 項：規則推不出目標、plan 列成異常的（有 AllocateTo<所> 但沒有分配、有分配但沒有任何
+    AllocateTo<所>、有負責的所但沒有任何 AllocateFor<所>）只列註記，不算不過；後兩種持有範圍化的權限，仍要過第 1 項
+    （有範圍）。要他們照某個範圍就用 --overrides 指定，第 7 項會驗。
 
 連線與認證（不寫死主機；token、密碼只從環境變數讀，不印出、不寫進輸出檔）：
   --iam-base 或 IAM_BASE                 IAM HTTP 位址（例如本機 http://localhost:24202）
@@ -93,8 +105,10 @@ DELETE_OTHERS = OC + "Annotating.DeleteOthersAnnotations"
 MARK_HIGHLIGHT = OC + "Annotating.MarkHighlightByTextQuote"
 EDIT_BELONGED = OC + "Handover.EditBelongedMember"
 ASSIGN_STAFF = OC + "Handover.AssignStaffMember"
-# 分配（第三階段才帶範圍）：這裡只用來認「分配人員」（P6 等價要排除他們）。
+# 分配（第三階段帶範圍，範圍＝可分到的所）。持有人＝分配人員，P6 等價也要排除他們。
 ASSIGN_DEPARTMENT = OC + "Handover.AssignDepartment"
+# 負責的所（第三階段新增，6 個 AllocateFor<所> 收成一個；範圍＝能被指定為哪些所的案件的分配人員）。
+ALLOCATE_FOR = OC + "Handover.AllocateFor"
 MANAGER_DASHBOARD = OC + "ManagerDashboard.ViewQuotingCases"
 
 # (代號, 所名, 統編)
@@ -106,8 +120,10 @@ FIRMS = [
     ("Changhua", "彰化", "82576039"),
     ("Chiayi", "嘉義", "47779732"),
 ]
-# 舊的「可分配目標」權限（第三階段才停用）：持有的人＝分配人員，歸屬範圍取這些所。
+# 已停用的 12 個舊權限（穩定後撤銷並從權限清單移除），規則從它們推範圍：
+# AllocateTo<所>（可分到的所）的持有人＝分配人員，歸屬、分配的範圍取這些所；AllocateFor<所>（某所的分配人員）→ 負責的所。
 ALLOCATE_TO_FIRM = {OC + "Handover.AllocateTo" + code: biz for code, _, biz in FIRMS}
+ALLOCATE_FOR_FIRM = {OC + "Handover.AllocateFor" + code: biz for code, _, biz in FIRMS}
 FIRM_NAME_TO_ID = {}
 for _code, _name, _biz in FIRMS:
     FIRM_NAME_TO_ID[_name] = _biz
@@ -115,14 +131,17 @@ for _code, _name, _biz in FIRMS:
 FIRM_ID_TO_NAME = {biz: name for _, name, biz in FIRMS}
 
 # 寫入順序（也是報表順序）
-TARGETS = [GET_ANNOTATIONS, EDIT_BELONGED, DELETE_OTHERS]
+TARGETS = [GET_ANNOTATIONS, EDIT_BELONGED, DELETE_OTHERS, ASSIGN_DEPARTMENT, ALLOCATE_FOR]
 # 範圍類型（grant-scope-types.yaml）。這份腳本只寫組織類型。
 ORGANIZATION = "organization"
-# 規則會用到的範圍種類：權限清單一定要是組織類型而且允許這些種類，否則這份腳本跟 IAM 的權限清單對不上，直接停。
+# 規則會用到的範圍種類：權限清單一定要是組織類型而且允許這些種類，否則這份腳本跟 IAM 的權限清單對不上，直接停
+# （例如拿第二階段的權限清單跑：分配不是範圍化的權限、負責的所不存在）。
 REQUIRED_KINDS = {
     GET_ANNOTATIONS: {"ownDepartment"},
     EDIT_BELONGED: {"ownDepartment", "firms"},
     DELETE_OTHERS: {"ownDepartment"},
+    ASSIGN_DEPARTMENT: {"firms"},
+    ALLOCATE_FOR: {"firms"},
 }
 EMPLOYEE_STREAM_PREFIX = "IAMEmployeeAccess-"
 ACTIONS = ["changeScope", "grant", "skip-already", "skip-override", "anomaly"]
@@ -578,6 +597,7 @@ def rule_target(permission, effective):
     """規則（不看名冊）：回 (目標範圍或 None, 原因)。None＝不適用；('anomaly', 原因)＝持有但規則對不上。"""
     leader = ASSIGN_STAFF in effective
     to_firms = sorted({ALLOCATE_TO_FIRM[p] for p in effective if p in ALLOCATE_TO_FIRM})
+    for_firms = sorted({ALLOCATE_FOR_FIRM[p] for p in effective if p in ALLOCATE_FOR_FIRM})
     if permission == GET_ANNOTATIONS:
         return ([own_department()], "看註記持有人 → 本人的組") if GET_ANNOTATIONS in effective else (None, "")
     if permission == EDIT_BELONGED:
@@ -598,6 +618,21 @@ def rule_target(permission, effective):
             return [own_department()], "組長∧劃記 → 本人的組"
         if DELETE_OTHERS in effective:
             return "anomaly", "持有刪別人的註記，但不是同時持有 AssignStaffMember 與 MarkHighlightByTextQuote"
+        return None, ""
+    if permission == ASSIGN_DEPARTMENT:
+        if ASSIGN_DEPARTMENT not in effective:
+            if to_firms:
+                return "anomaly", ("持有 AllocateTo<所> 但沒有分配 AssignDepartment：要不要授予由人決定"
+                                   "（要授予就用 --overrides 指定，照規則是 firms %s）" % to_firms)
+            return None, ""
+        if to_firms:
+            return [firms_scope(to_firms)], "分配（AllocateTo<所>）→ 可分到的所"
+        return "anomaly", "持有分配，但沒有任何 AllocateTo<所>（現在分不到任何所）：要給什麼範圍或撤銷由人決定"
+    if permission == ALLOCATE_FOR:
+        if for_firms:
+            return [firms_scope(for_firms)], "AllocateFor<所>（某所的分配人員）→ 負責的所"
+        if ALLOCATE_FOR in effective:
+            return "anomaly", "持有負責的所，但沒有任何 AllocateFor<所>：要給什麼範圍或撤銷由人決定"
         return None, ""
     raise ValueError(permission)
 
@@ -679,7 +714,7 @@ def case_collisions(user_ids):
 
 
 def validate_override_keys(overrides, users):
-    """--overrides 只能寫這次掃到的人、補範圍的三個權限（TARGETS）。寫錯就停：默默略過的話，寫的人會以為那個人已經照覆寫處理了。"""
+    """--overrides 只能寫這次掃到的人、補範圍的五個權限（TARGETS）。寫錯就停：默默略過的話，寫的人會以為那個人已經照覆寫處理了。"""
     problems = []
     for user_id in sorted(overrides):
         if user_id not in users:
@@ -905,8 +940,8 @@ def override_expectations(overrides, catalog, users):
 
 def verify_state(users, roster, catalog, endpoint_holders, overrides=None):
     """回 checks 清單：{name, ok, failures, notes}。users 要有 effective、apiScopes。endpoint_holders：權限 → {userId: 範圍}。
-    overrides：plan 用的同一份 --overrides。有覆寫的（人, 權限）以覆寫為準（第 7 項比對），第 1、3、4、5 項不拿規則去比；
-    null＝略過。第 1、3、4、5 項只查名冊上在職的人（plan 對不在職的人列異常、不寫）。規則見檔案開頭「驗收」。"""
+    overrides：plan 用的同一份 --overrides。有覆寫的（人, 權限）以覆寫為準（第 7 項比對），第 1、3、4、5、8、9 項不拿規則去比；
+    null＝略過。第 1、3、4、5、8、9 項只查名冊上在職的人（plan 對不在職的人列異常、不寫）。規則見檔案開頭「驗收」。"""
     expected_overrides, invalid_overrides, override_notes = override_expectations(overrides or {}, catalog, users)
 
     def staff_of(user_id):
@@ -973,7 +1008,7 @@ def verify_state(users, roster, catalog, endpoint_holders, overrides=None):
     checks.append({"name": "4. 刪別人的註記持有人＝AssignStaffMember∧MarkHighlightByTextQuote", "ok": not failures,
                    "failures": failures, "holders": len({u for u in users if has(u, DELETE_OTHERS)})})
 
-    # 分配、負責的所的範圍是第三階段（另一個 PR），這裡只查歸屬。
+    # 這裡只查歸屬；分配、負責的所在第 8、9 項。
     failures, notes, allocator_lines = [], [], []
     for user_id in sorted(users):
         effective = users[user_id].get("effective") or set()
@@ -1027,6 +1062,60 @@ def verify_state(users, roster, catalog, endpoint_holders, overrides=None):
         failures.append("%s %s：%s（plan 列異常、沒有寫入）" % (user_id, permission, invalid_overrides[(user_id, permission)]))
     checks.append({"name": "7. --overrides 指定的範圍都已寫入（null＝略過）", "ok": not failures, "failures": failures,
                    "notes": override_notes, "overrides": len(expected_overrides) + len(invalid_overrides)})
+
+    # 第 8、9 項：規則推不出目標、plan 列異常交給人決定的只列註記（同第 5 項）。
+    failures, notes, lines = [], [], []
+    for user_id in sorted(users):
+        effective = users[user_id].get("effective") or set()
+        to_firms = sorted({ALLOCATE_TO_FIRM[p] for p in effective if p in ALLOCATE_TO_FIRM})
+        held = ASSIGN_DEPARTMENT in effective
+        if not to_firms and not held:
+            continue
+        staff = staff_of(user_id)
+        name = staff["name"] if staff else ""
+        actual = scopes(user_id, ASSIGN_DEPARTMENT) if held else None
+        lines.append({"userId": user_id, "name": name, "allocateTo": to_firms, ASSIGN_DEPARTMENT: actual})
+        if overridden(user_id, ASSIGN_DEPARTMENT):
+            notes.append("%s（%s）分配照 --overrides（第 7 項比對）" % (user_id, name))
+        elif not in_service(user_id):
+            notes.append("%s（%s）不在名冊或已停用：不查（plan 列異常、不寫）" % (user_id, name))
+        elif not held:
+            notes.append("%s（%s）持有 AllocateTo<所> 但沒有分配：plan 列異常交給人決定，這裡不算不過（要授予就用 --overrides）"
+                         % (user_id, name))
+        elif not to_firms:
+            notes.append("%s（%s）持有分配但沒有任何 AllocateTo<所>：plan 列異常交給人決定，這裡不比範圍（第 1 項照查）"
+                         % (user_id, name))
+        elif actual != [firms_scope(to_firms)]:
+            failures.append("%s（%s）%s 的範圍是 %s，應該是 firms %s"
+                            % (user_id, name, ASSIGN_DEPARTMENT, scopes_text(actual), to_firms))
+    checks.append({"name": "8. 分配（AssignDepartment）的範圍＝AllocateTo<所> 的所", "ok": not failures,
+                   "failures": failures, "notes": notes, "allocators": lines})
+
+    failures, notes, lines = [], [], []
+    for user_id in sorted(users):
+        effective = users[user_id].get("effective") or set()
+        for_firms = sorted({ALLOCATE_FOR_FIRM[p] for p in effective if p in ALLOCATE_FOR_FIRM})
+        held = ALLOCATE_FOR in effective
+        if not for_firms and not held:
+            continue
+        staff = staff_of(user_id)
+        name = staff["name"] if staff else ""
+        actual = scopes(user_id, ALLOCATE_FOR) if held else None
+        lines.append({"userId": user_id, "name": name, "allocateFor": for_firms, ALLOCATE_FOR: actual})
+        if overridden(user_id, ALLOCATE_FOR):
+            notes.append("%s（%s）負責的所照 --overrides（第 7 項比對）" % (user_id, name))
+        elif not in_service(user_id):
+            notes.append("%s（%s）不在名冊或已停用：不查（plan 列異常、不寫）" % (user_id, name))
+        elif not for_firms:
+            notes.append("%s（%s）持有負責的所但沒有任何 AllocateFor<所>：plan 列異常交給人決定，這裡不比範圍（第 1 項照查）"
+                         % (user_id, name))
+        elif not held:
+            failures.append("%s（%s）持有 AllocateFor<所>（firms %s）但沒有負責的所 %s" % (user_id, name, for_firms, ALLOCATE_FOR))
+        elif actual != [firms_scope(for_firms)]:
+            failures.append("%s（%s）%s 的範圍是 %s，應該是 firms %s"
+                            % (user_id, name, ALLOCATE_FOR, scopes_text(actual), for_firms))
+    checks.append({"name": "9. 負責的所（AllocateFor）持有人＝AllocateFor<所> 的持有人，範圍＝那些所", "ok": not failures,
+                   "failures": failures, "notes": notes, "holders": lines})
     return checks
 
 
@@ -1061,7 +1150,7 @@ def run_verify(args):
 
 def parse_args(argv):
     here = os.path.dirname(os.path.abspath(__file__))
-    ap = argparse.ArgumentParser(description="授權範圍：第二階段的補範圍與新授予（預設 plan，不寫入）",
+    ap = argparse.ArgumentParser(description="授權範圍：第二、三階段的補範圍與新授予（預設 plan，不寫入）",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog="說明見檔案開頭註解")
     ap.add_argument("mode", nargs="?", default="plan", choices=["plan", "apply", "verify"])
     ap.add_argument("--iam-base", default=os.environ.get("IAM_BASE"))

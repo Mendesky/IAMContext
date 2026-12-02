@@ -26,8 +26,12 @@ permissions:
 | `OpportunityContext.Handover.EditBelongedMember` | 能歸屬哪些組的項目 | `ownDepartment`、`departments`、`ownFirm`、`firms` | 二 |
 | `OpportunityContext.Annotating.GetAnnotations` | 能看、能寫哪些組的註記 | `ownDepartment`（這一版） | 二 |
 | `OpportunityContext.Annotating.DeleteOthersAnnotations`（新） | 能刪哪些組裡別人的劃記、留言 | `ownDepartment`（這一版） | 二 |
+| `OpportunityContext.Handover.AssignDepartment` | 分配：能把項目分到哪些所（範圍＝可分到的所，涵蓋那個所所有的組；取代 6 個 `AllocateTo<所>`） | `company`、`ownFirm`、`firms` | 三 |
+| `OpportunityContext.Handover.AllocateFor`（新） | 負責的所：能被指定為哪些所的案件的分配人員（範圍要涵蓋案件的報價單位；取代 6 個 `AllocateFor<所>`） | `ownFirm`、`firms` | 三 |
 
-`AssignStaffMember` 已停用（說明寫「已停用（穩定後撤銷並從權限清單移除）」），還留在權限清單給退版用；console 不要再拿它授權。分配（`AssignDepartment`）、負責的所（`AllocateFor`）帶範圍，以及 12 個 `AllocateTo<所>`／`AllocateFor<所>` 停用，是第三階段，另一個 PR；這一版照舊、不帶範圍。
+`AssignStaffMember`（第二階段）與 12 個 `AllocateTo<所>`／`AllocateFor<所>`（第三階段）已停用（說明都以「已停用（穩定後撤銷並從權限清單移除）」開頭），還留在權限清單給退版用、不帶範圍。console 不要再拿它們做一般授權；退版保護期間新給的分配人員例外，見「部署」第 4 步。
+
+負責的所只在**指定分配人員時**由 OC 驗（被指定的人的範圍要涵蓋案件的報價單位）；指定之後報價單位改了、或撤了他的負責的所，不影響已經指定的案件。康達（34873876）、捷達優（54842985）沒有舊的 `AllocateFor<所>`，補範圍不會給任何人這兩個統編，所以這兩種報價單位的案件指定一律不合格（mendesky-web 照舊不選人、直接建檔）。
 
 console 要重產權限清單：上面這些權限授權時一定要選範圍，角色編輯不能勾它們（含它們的角色也不能再指派）。
 
@@ -102,17 +106,19 @@ console 要重產權限清單：上面這些權限授權時一定要選範圍，
   - `IAM_GetPermissions` 投影要加上 `PrivilegeScopeChanged`：停用 → 換查詢 → 啟用（`PUT /projection/IAM_GetPermissions/query?type=js&emit=true`），不要刪除重建（重建期間全員 403）。這個型別上線前沒有任何歷史事件，換查詢不用 reset。
   - IAM 的 `GetPermissions` 讀取模型也要認得它（no-op），否則讀取模型重播會中止在這一筆。
 
-## 部署（第二階段）
+## 部署（第二、三階段同一版）
 
 1. IAM 新版上線時：
    - **新建**投影 `IAM_PermissionGrantScopeHolders`（`projections/IAM_PermissionGrantScopeHoldersProjection.js`）：`POST /projections/continuous?name=IAM_PermissionGrantScopeHolders&type=js&enabled=true&emit=true&trackemittedstreams=true`。新建不影響既有投影；第一次會把歷史事件全部連一次（建檔帶的初始權限、每次授予、撤銷，各連到相關權限的 stream），建好後看 `/projection/IAM_PermissionGrantScopeHolders` 的 progress，**追上 `$ce-IAMEmployeeAccess` 之後才起用到反查的 OC、OpportunityPLForwarder**。還沒建、還沒追上時，沒有 stream 的權限反查回 503；已經有 stream 的權限照讀，可能少人（重建也一樣：先停用到反查的服務、刪掉重建、追上再起）。投影以 userId 分區（`partitionBy`），每個人一份分區狀態。
    - `IAM_GetPermissions` 照第一階段原地換查詢（停用 → 換查詢 → 啟用，不重建）。
    - 都不要用 `scripts/projection.sh`（先刪再建，重建期間全員 403）。
-2. 確定 IAM 不會退回 1.8.0 之後（補範圍會寫 `PrivilegeScopeChanged`），用 `scripts/backfill-grant-scopes.py` 補範圍、新授予刪別人的註記：`plan`（唯讀）→ 人看過 plan.csv 與異常 → `apply` → `verify`。寫入的範圍是 `{ type: organization, kind, values }`。每次寫入共用環境都要使用者明說。
-3. OC、OpportunityPLForwarder、mendesky-web 改看範圍，同一版上線（版本配對）。
-4. 穩定、確定不退版之後，撤 `AssignStaffMember`，再從權限清單移除。
-
-第三階段（分配、負責的所；另一個 PR）會再用同一份反查讀模型與端點，屆時另外補範圍、停用 `scripts/grant-allocate-to.py` 與 12 個 `AllocateTo<所>`／`AllocateFor<所>`。
+2. console 重產權限清單後部署。在這之前不要用 console 授予分配：新版 IAM 要求分配帶範圍，舊的 console 不會帶，會回 422 `grantScopeRequired`。
+3. 確定 IAM 不會退回 1.8.0 之後（補範圍會寫 `PrivilegeScopeChanged`），用 `scripts/backfill-grant-scopes.py` 補範圍、新授予刪別人的註記與負責的所（五個權限一起）：`plan`（唯讀）→ 人看過 plan.csv 與異常 → `apply` → `verify`（第 1～9 項）。寫入的範圍是 `{ type: organization, kind, values }`。每次寫入共用環境都要使用者明說。
+   - 先確認 `IAM_DEBUG_FULL_PERMISSIONS=0`，以及沒有角色含分配（`GET /roles`；含範圍化權限的角色不能再指派）。
+   - 一定要在新版 IAM 之後、新版 OC 之前做：OC 先上的話，分配人員的分配全部 403、指定分配人員全部 422。
+   - `scripts/grant-allocate-to.py` 已停用（執行就結束碼 2）：它會把 `AllocateTo<所>` 加進角色，跟「角色不能放範圍化的權限」衝突。
+4. OC、OpportunityPLForwarder、mendesky-web 改看範圍，同一版上線（版本配對）。退版保護期間新給的分配人員，要同時授予新權限（帶範圍）和對應的舊 `AllocateTo<所>`／`AllocateFor<所>`，否則一退版他就失去能力。
+5. 穩定、確定不退版之後，撤 `AssignStaffMember` 與 12 個 `AllocateTo<所>`／`AllocateFor<所>`，再從權限清單移除，並刪掉 `scripts/grant-allocate-to.py`。
 
 ## proto 重產
 
