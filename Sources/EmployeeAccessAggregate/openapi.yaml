@@ -32,7 +32,7 @@ paths:
   /employee-access/{employeeAccessId}/revoke-privilege:
     post:
       operationId: revokePrivilege
-      description: 'TODO: describe revokePrivilege'
+      description: '撤銷權限（不論來源：直接授予、角色帶來的都會從有效權限拿掉；範圍化權限的範圍一起拿掉）。權限要是這條員工檔案直接授予的，或這個人（以 userId 合併所有員工檔案）目前持有的——授權寫在另一條員工檔案上也能從這條撤銷，事件寫在這條；都不是回 422 permissionNotExist。'
       parameters:
         - $ref: '#/components/parameters/employeeAccessId'
         - $ref: '#/components/parameters/operatorId'
@@ -58,7 +58,7 @@ paths:
   /employee-access/{employeeAccessId}/change-grant-scope:
     post:
       operationId: changeGrantScope
-      description: '改一個範圍化權限的授權範圍（整組換掉）。權限要是這個人直接持有、目前有效、而且是範圍化的權限（權限清單上標了 grantScope）；範圍至少一項、類型要是這個權限的類型、種類要在允許清單內、值要符合類型定義；新範圍跟現在一樣回 422 grantScopeUnchanged；權限已失效（直接授予後因撤銷含它的角色而失效）回 422 permissionNotExist。寫入一筆 PrivilegeScopeChanged。⚠️ 新事件型別：舊版 IAM（1.8.0）讀到會 fail-closed，新版上線初期先不要用（設錯時改用撤銷＋重新授權），確定不退版再開始用。也用來幫「已持有、還沒有範圍」的人補範圍。'
+      description: '改一個範圍化權限的授權範圍（整組換掉）。權限要是這個人直接持有、目前有效、而且是範圍化的權限（權限清單上標了 grantScope）；持有、有效與現在的範圍以 userId 合併這個人所有的員工檔案判斷（授權寫在另一條員工檔案上也能從這條改，事件寫在這條）；範圍至少一項、類型要是這個權限的類型、種類要在允許清單內、值要符合類型定義；新範圍跟現在一樣回 422 grantScopeUnchanged；權限已失效（直接授予後因撤銷含它的角色而失效）回 422 permissionNotExist。寫入一筆 PrivilegeScopeChanged。⚠️ 新事件型別：舊版 IAM（1.8.0）讀到會 fail-closed，新版上線初期先不要用（設錯時改用撤銷＋重新授權），確定不退版再開始用。也用來幫「已持有、還沒有範圍」的人補範圍。'
       parameters:
         - $ref: '#/components/parameters/employeeAccessId'
         - $ref: '#/components/parameters/operatorId'
@@ -268,6 +268,25 @@ paths:
                 type: array
                 items:
                   type: string
+        '503':
+          $ref: '#/components/responses/ServiceUnavailableError'
+  /employee-access/permission-grant-scope-holders:
+    get:
+      operationId: getPermissionGrantScopeHolders
+      description: '反查（授權範圍）：目前直接持有某個範圍化權限的人，和各自的授權範圍（多項取聯集，由呼叫端解讀）。每一項範圍是 {type, kind, values}（同 grant-scopes）。只列至少有一項完整範圍（有類型、種類）的人；不完整的項目略過，還沒有範圍（或一項都不剩）的人不列；不認得的類型、種類照樣回，由呼叫端略過。依 userId 排序；沒有人時回空陣列。組織類型的 ownFirm／ownDepartment 原樣回標記，IAM 不解析——由呼叫端在查詢當下用 StaffContext 名冊解析成那個人今天所在的所、組（不要用 IAM 員工身上的 firm／department）。資料來自讀模型（投影 IAM_PermissionGrantScopeHolders），最終一致：剛授權、改範圍、撤銷要等投影跟上（通常不到一秒）才看得到。一個人有兩條員工檔案時以 userId 合併。不受 IAM_DEBUG_FULL_PERMISSIONS 影響。不需要管理員 token。permission 為空字串或空白回 422；讀取失敗回 503。'
+      parameters:
+        - $ref: '#/components/parameters/permission'
+      responses:
+        '200':
+          description: 'success'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PermissionGrantScopeHolder'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntityError'
         '503':
           $ref: '#/components/responses/ServiceUnavailableError'
   /employee-access/role-holders:
@@ -507,6 +526,19 @@ components:
         permission:
           type: string
         grantScopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/GrantScope'
+    PermissionGrantScopeHolder:
+      type: object
+      required:
+        - userId
+        - grantScopes
+      properties:
+        userId:
+          type: string
+        grantScopes:
+          description: '至少一項，每一項都有 type。組織類型的 ownFirm／ownDepartment 是標記，由呼叫端用 StaffContext 名冊解析。'
           type: array
           items:
             $ref: '#/components/schemas/GrantScope'

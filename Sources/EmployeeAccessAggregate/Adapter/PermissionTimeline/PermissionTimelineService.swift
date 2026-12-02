@@ -74,6 +74,50 @@ package struct PermissionTimelineService: EffectivePermissionsReader {
         return try await replayAllAccess([employeeAccessId: entries])[employeeAccessId] ?? .init(permissions: [])
     }
 
+    /// 寫入前置檢查（改範圍、撤銷）用：這個人所有員工 stream 合併重播（2026-11-25 設計文件 D20）。
+    ///
+    /// 一個人可能有兩條員工 stream（兩次匯入建檔；`UserAccessProfileCreated` 是重設起點，見 `PermissionTimeline`），
+    /// 授權可能寫在任一條。查詢端（getPermissions、範圍查詢）以 userId 合併，寫入檢查也要用同一份，否則在新 stream
+    /// 上改範圍、撤銷舊 stream 上的授權會被擋成「沒有這個權限」。
+    ///
+    /// 做法：從 `IAM_GetPermissions-<userId>` link stream 找出這個人有哪些員工 stream，加上這次要寫入的那條，
+    /// 每條都讀**原始 stream**（強一致）再合併重播。只有「新建的另一條 stream 投影還沒連到」這種情況是最終一致；
+    /// 已知的 stream 上剛寫入的事件都讀得到。讀取或重播失敗一律丟錯（fail-closed）。
+    package func mergedAccess(userId: String, employeeAccessId: String) async throws -> EffectiveAccess {
+        var streamNames = try await employeeStreamNames(userId: userId)
+        streamNames.insert(EmployeeAccess.getStreamName(id: employeeAccessId))
+        var entries: [TimelineEntry] = []
+        for streamName in streamNames.sorted() {
+            entries += try await readEmployeeEntries(streamName: streamName, resolveLinks: false) ?? []
+        }
+        return try await replayAllAccess([userId: entries])[userId] ?? .init(permissions: [])
+    }
+
+    /// `IAM_GetPermissions-<userId>` link stream 連到的原始員工 stream 名稱。link stream 不存在回空集合；
+    /// link 指向的事件解不開時丟錯（跟 `readEmployeeEntries` 一樣 fail-closed）。
+    private func employeeStreamNames(userId: String) async throws -> Set<String> {
+        let streamName = GetPermissionsPresenter.getStreamName(id: userId)
+        var names: Set<String> = []
+        do {
+            let responses = try await kdbClient.streams(specified: streamName).read {
+                $0.direction = .forward
+                $0.revision = .start
+                $0.resolveLinks = true
+            }
+            for try await response in responses {
+                // 解不開的 link（原始事件已不存在）、或連到的不是員工 stream：都不猜，丟錯。
+                guard case let .event(readEvent) = response,
+                      readEvent.record.streamIdentifier.name.hasPrefix("\(EmployeeAccess.category)-") else {
+                    throw PermissionTimelineError.unresolvableEvent(stream: streamName)
+                }
+                names.insert(readEvent.record.streamIdentifier.name)
+            }
+        } catch KurrentError.resourceNotFound(_) {
+            return []
+        }
+        return names
+    }
+
     package func candidateUserIds(permission: String) async throws -> [String] {
         let holdersPresenter = GetPermissionHoldersPresenter(
             coordinator: .init(client: kdbClient, eventMapper: EmployeeAccessAggregateEventMapper())

@@ -18,6 +18,19 @@ permissions:
 
 範圍類型定義在 IAM 的 `Sources/IAMPermissionCatalog/grant-scope-types.yaml`（類型、種類、要不要帶值、值的格式、console 顯示名稱）。目前只有 `organization`（組織）一個類型。以後加類型：在這份檔加一段、權限標上 `grantScope`，IAM 不用改程式，範圍的格式（事件、HTTP、gRPC）都不變；用到這個權限的服務（範圍怎麼對到資料）與 console（選值的畫面）另外要改。
 
+目前的範圍化權限（OC 權限清單；IAM 快照 `Sources/IAMPermissionCatalog/OpportunityContext.permissions.yaml`），類型都是 `organization`：
+
+| 權限 | 範圍的意思 | 可選的範圍種類 | 階段 |
+|---|---|---|---|
+| `OpportunityContext.ManagerDashboard.ViewQuotingCases` | 看板看得到哪些所、組 | 五種都可以 | 一 |
+| `OpportunityContext.Handover.EditBelongedMember` | 能歸屬哪些組的項目 | `ownDepartment`、`departments`、`ownFirm`、`firms` | 二 |
+| `OpportunityContext.Annotating.GetAnnotations` | 能看、能寫哪些組的註記 | `ownDepartment`（這一版） | 二 |
+| `OpportunityContext.Annotating.DeleteOthersAnnotations`（新） | 能刪哪些組裡別人的劃記、留言 | `ownDepartment`（這一版） | 二 |
+
+`AssignStaffMember` 已停用（說明寫「已停用（穩定後撤銷並從權限清單移除）」），還留在權限清單給退版用；console 不要再拿它授權。分配（`AssignDepartment`）、負責的所（`AllocateFor`）帶範圍，以及 12 個 `AllocateTo<所>`／`AllocateFor<所>` 停用，是第三階段，另一個 PR；這一版照舊、不帶範圍。
+
+console 要重產權限清單：上面這些權限授權時一定要選範圍，角色編輯不能勾它們（含它們的角色也不能再指派）。
+
 ## 範圍的格式
 
 每一項範圍是「類型＋種類＋值清單」，值的意思由類型與種類決定：
@@ -42,6 +55,9 @@ permissions:
 |---|---|
 | `POST /employee-access/{employeeAccessId}/grant-privilege` | body 多一個選填的 `grantScopes`：`{ "<權限>": [範圍, …] }`。範圍化的權限一定要帶、至少一項；不是範圍化的權限不能帶；key 一定要在 `permissions` 裡 |
 | `POST /employee-access/{employeeAccessId}/change-grant-scope` | body：`{ "userId", "permission", "grantScopes": [範圍, …] }`。整組換掉。權限要是直接持有、目前有效、而且是範圍化的權限。也用來幫「權限標成範圍化之前就持有、還沒有範圍」的人補範圍。**新版 IAM 上線後先不要用，等確定不退版再開始用（見下方「事件與相容性」）** |
+| `POST /employee-access/{employeeAccessId}/revoke-privilege` | body 不變。撤銷不論來源，範圍一起拿掉；兩條員工檔案的人見下 |
+
+**一個人有兩條員工檔案時**（兩次匯入建檔；`employeeAccessId` 不同、`userId` 相同）：改範圍與撤銷的「持有、有效、現在的範圍」以這個 userId 所有員工檔案合併判斷（跟 getPermissions 同一份），授權寫在另一條上也能從這條改、撤銷，事件寫在路徑上的那條；「範圍沒變」（`grantScopeUnchanged`）也跟合併後的現值比。授予的 `permissionAlreadyExists` 照舊只看路徑上的那條：已經在另一條持有時，再從這條授予會成功並蓋掉範圍（請先查 getPermissions，已持有就改走 change-grant-scope）。
 
 已持有的權限再 `grant-privilege` 一次會回 `permissionAlreadyExists`。console 的批次授權現在把它記成「略過」：遇到「已持有、但這次選了不同範圍」時，要改走 `change-grant-scope`，不能默默略過。
 
@@ -64,6 +80,15 @@ permissions:
 | `GET /employee-access/permissions/{userId}/grant-scopes` | 回 `[{ "permission", "grantScopes": [範圍, …] }]`，只列有範圍的權限、依權限名稱排序。尚未建檔回 404 |
 | gRPC `IAMContext.PermissionsService/GetPermissionGrantScopes` | 同上；尚未建檔回空清單（同 `GetPermissions`）。proto 見 `proto/PermissionsService.proto`；只有要讀範圍的服務需要更新 proto 副本 |
 | `GET /employee-access/permissions/{userId}`、gRPC `GetPermissions` | **不變**，仍只回權限名稱。範圍不會編進權限名稱 |
+| `GET /employee-access/permission-grant-scope-holders?permission=<rawValue>`（新，反查） | 回 `[{ "userId", "grantScopes": [範圍, …] }]`，每一項範圍是 `{ type, kind, values }`（同上）：目前直接持有這個權限、而且至少有一項完整範圍（有類型、種類）的人，依 userId 排序；不完整的項目略過、還沒有範圍的人不列；不認得的類型、種類照樣回，由呼叫端略過；沒有人回 `[]`。`permission` 空白回 422 `invalidPayload`，讀取失敗回 503。不用管理員 token。不受 `IAM_DEBUG_FULL_PERMISSIONS` 影響。HTTP 而已，沒有 gRPC |
+
+反查怎麼用（OC、OpportunityPLForwarder）：
+
+- 先看 `type`：只處理 `organization`，其他類型略過那一項。
+- `ownFirm`／`ownDepartment` 是標記，IAM 不解析。呼叫端在查詢當下用 StaffContext 名冊把它換成那個人今天的所、組；名冊上找不到（離職、帳號沒綁）就當成什麼都不涵蓋。不要用 IAM 員工身上的 firm／department。
+- 判斷「範圍涵蓋（所 F, 組 D）」：`company` 全部；`firms` 的 `values` 含 F（所統編）；`departments` 的 `values` 含「F/D」（從第一個 `/` 切開）；`ownFirm` 名冊上的所＝F；`ownDepartment` 名冊上的（所, 組）＝（F, D）。不認得的種類略過那一項。多項取聯集。
+- 資料來自讀模型（投影 `IAM_PermissionGrantScopeHolders`），**最終一致**：剛授權、改範圍、撤銷通常不到一秒就看得到，但不是同步的。要確認單一個人的現況用 `permissions/{userId}/grant-scopes`。
+- 一個人有兩條員工檔案時以 userId 合併；後一次建檔是重設起點（跟 getPermissions 一樣）。
 
 `IAM_DEBUG_FULL_PERMISSIONS=1`（本機、測試環境用，正式不開）時，範圍查詢對權限清單上每個範圍化的權限都回它類型的「不限範圍」種類（`grant-scope-types.yaml` 的 `unrestrictedKind`，組織是 `company`；gRPC 帶 `x-iam-debug: 1`），**不管這個權限允許哪些種類**。消費端對每個範圍化權限都要能處理這個種類（當成全部涵蓋），不要假設拿到的種類一定在允許清單裡。
 
@@ -74,6 +99,18 @@ permissions:
   - 新版上線後先不要呼叫 change-grant-scope；等新版穩定、確定不會退回 1.8.0 再開始用。第一階段看板只需要授權帶範圍。
   - `IAM_GetPermissions` 投影要加上 `PrivilegeScopeChanged`：停用 → 換查詢 → 啟用（`PUT /projection/IAM_GetPermissions/query?type=js&emit=true`），不要刪除重建（重建期間全員 403）。這個型別上線前沒有任何歷史事件，換查詢不用 reset。
   - IAM 的 `GetPermissions` 讀取模型也要認得它（no-op），否則讀取模型重播會中止在這一筆。
+
+## 部署（第二階段）
+
+1. IAM 新版上線時：
+   - **新建**投影 `IAM_PermissionGrantScopeHolders`（`projections/IAM_PermissionGrantScopeHoldersProjection.js`）：`POST /projections/continuous?name=IAM_PermissionGrantScopeHolders&type=js&enabled=true&emit=true&trackemittedstreams=true`。新建不影響既有投影；第一次會把歷史事件全部連一次（建檔帶的初始權限、每次授予、撤銷，各連到相關權限的 stream），建好後看 `/projection/IAM_PermissionGrantScopeHolders` 的 progress，**追上 `$ce-IAMEmployeeAccess` 之後才起用到反查的 OC、OpportunityPLForwarder**（還沒追上時反查會少人）。投影以 userId 分區（`partitionBy`），每個人一份分區狀態。
+   - `IAM_GetPermissions` 照第一階段原地換查詢（停用 → 換查詢 → 啟用，不重建）。
+   - 都不要用 `scripts/projection.sh`（先刪再建，重建期間全員 403）。
+2. 確定 IAM 不會退回 1.8.0 之後（補範圍會寫 `PrivilegeScopeChanged`），用 `scripts/backfill-grant-scopes.py` 補範圍、新授予刪別人的註記：`plan`（唯讀）→ 人看過 plan.csv 與異常 → `apply` → `verify`。寫入的範圍是 `{ type: organization, kind, values }`。每次寫入共用環境都要使用者明說。
+3. OC、OpportunityPLForwarder、mendesky-web 改看範圍，同一版上線（版本配對）。
+4. 穩定、確定不退版之後，撤 `AssignStaffMember`，再從權限清單移除。
+
+第三階段（分配、負責的所；另一個 PR）會再用同一份反查讀模型與端點，屆時另外補範圍、停用 `scripts/grant-allocate-to.py` 與 12 個 `AllocateTo<所>`／`AllocateFor<所>`。
 
 ## proto 重產
 

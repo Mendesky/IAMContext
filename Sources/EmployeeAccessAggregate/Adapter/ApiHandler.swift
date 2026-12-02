@@ -313,6 +313,23 @@ package struct ApiHandler: APIProtocol {
         }
     }
 
+    package func getPermissionGrantScopeHolders(_ input: Operations.getPermissionGrantScopeHolders.Input) async throws -> Operations.getPermissionGrantScopeHolders.Output {
+        // permission 為空字串或空白 → 422（同 permission-holder-check）：沒有「持有空白權限」可查，視為呼叫端送錯。
+        guard !input.query.permission.isBlank else {
+            return .unprocessableContent(.init(body: .json(.init(error: .invalidPayload))))
+        }
+        // 刻意不接 IAM_DEBUG_FULL_PERMISSIONS（同 getPermissionHolders、permission-holder-check）：反查不受除錯模式影響。
+        let service = GetPermissionGrantScopeHoldersApplicationService(kdbClient: kdbClient)
+        do {
+            let output = try await service.execute(input: .init(permission: input.query.permission))
+            return .ok(.init(body: .json(output.map {
+                .init(userId: $0.userId, grantScopes: $0.grantScopes.map(Components.Schemas.GrantScope.init(domain:)))
+            })))
+        } catch {
+            return .serviceUnavailable(.init(body: .json(.init(error: .serviceUnavailable))))
+        }
+    }
+
     package func getRoleHolders(_ input: Operations.getRoleHolders.Input) async throws -> Operations.getRoleHolders.Output {
         let role = input.query.role
 

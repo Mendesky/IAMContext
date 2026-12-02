@@ -58,6 +58,8 @@ IAM_GRPC_AUTH_TOKEN=<shared-token> swift run IAMContextServer
 
 1. **KurrentDB** 跑在 `localhost:2113`。
 2. **GetPermissions projection 已部署**（`projections/IAM_GetPermissionsProjection.js`），否則讀端點永遠 404。
+3. 反查端點要部署對應的 projection：`permission-holders` 用 `IAM_PermissionHolders`、`role-holders` 用 `IAM_RoleHolders`、
+   `permission-grant-scope-holders`（授權範圍反查）用 `IAM_PermissionGrantScopeHolders`（部署方式見 `docs/integration/2026-11-26-grant-scope-api.md`）。
 
 啟動後驗證：
 

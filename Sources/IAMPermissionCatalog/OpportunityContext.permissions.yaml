@@ -539,9 +539,12 @@ permissions:
   - slot: Handover
     operationId: getHandoverAssignment
     description: "查詢指定 Handover 目前的分配狀態（有項目分到的組、歸屬人）與逐項的分配明細"
+  # ── 歸屬：範圍化權限（授權時一定要帶範圍）──
+  # 設計：IAMContext docs/discussions/2026-11-25-scoped-permission-grant.md（第二階段）；IAMContext 的權限清單快照逐字複製這一條。
   - slot: Handover
     operationId: editBelongedMember
-    description: "依服務項目歸屬：把組內的項目指定給歸屬人員（每項都要有人、不可清空）"
+    description: "歸屬——能歸屬哪些組的項目（範圍要涵蓋項目分到的組；把項目指定給歸屬人員，每項都要有人、不可清空）"
+    grantScope: { type: organization, kinds: [ownDepartment, departments, ownFirm, firms] }
   - slot: Handover
     operationId: assignDepartment
     description: "依服務項目分配：把公司每個可分配的項目分到某所某部門，可同時指定或清空歸屬人"
@@ -550,7 +553,7 @@ permissions:
     description: "填寫 / 覆寫電子發票整合服務平台的帳號、密碼與字軌起訖號碼"
   - slot: Handover
     operationId: assignStaffMember
-    description: "組長身分（不綁 endpoint）：某所某部門今天在職、又持有此權限的人就是該組組長"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為組長身分，改看歸屬（editBelongedMember）的範圍"
   - slot: Handover
     operationId: editTaxRemitter
     description: "設定已建檔案件各稅種的代繳方式（訪談表代繳稅金卡；五個稅種共用同一權限）"
@@ -681,28 +684,35 @@ permissions:
     description: "以 TextQuote selector 在訪談表指定欄位劃記，並原子建立首則留言；aggregate 端只驗白名單身分（`requireMember`），「能不能劃記」就由本條授權決定"
   - slot: Annotating
     operationId: unmarkHighlight
-    description: "移除指定劃記，整串留言（含他人留言）一併消失；限白名單內該劃記的 creator 本人 ∨ 持 `hasFullRights` 者"
+    description: "移除指定劃記，整串留言（含他人留言）一併消失；限看註記範圍內該劃記的 creator 本人 ∨ 刪別人的註記（deleteOthersAnnotations）範圍涵蓋那一組的人"
   - slot: Annotating
     operationId: leaveFormMessage
     description: "建立表單層留言串（root message）；aggregate 端只驗白名單身分，「能不能留言」由本條授權決定"
   - slot: Annotating
     operationId: deleteFormThread
-    description: "刪除整個表單留言串（含 root message）；限白名單內該串 creator 本人 ∨ 持 `hasFullRights` 者"
+    description: "刪除整個表單留言串（含 root message）；限看註記範圍內該串 creator 本人 ∨ 刪別人的註記（deleteOthersAnnotations）範圍涵蓋那一組的人"
   - slot: Annotating
     operationId: leaveMessage
     description: "在指定 highlight 串或表單留言串下留言/回覆；aggregate 端只驗白名單身分，「能不能留言」由本條授權決定；回覆串深上限 2 層"
   - slot: Annotating
     operationId: editMessage
-    description: "編輯指定留言內容；僅白名單內作者本人可執行 —— `hasFullRights` 在這裡**刻意不適用**，本文件最大權限只涵蓋刪除，不含改他人文字"
+    description: "編輯指定留言內容；僅看註記範圍內的作者本人可執行 —— 刪別人的註記（deleteOthersAnnotations）在這裡**刻意不適用**，只涵蓋刪除，不含改他人文字"
   - slot: Annotating
     operationId: deleteMessage
-    description: "刪除指定留言並級聯刪除其子回覆；限白名單內作者本人 ∨ 該串 creator ∨ 持 `hasFullRights` 者；formThread root message 不可用此 operation 刪除（改用 deleteFormThread）"
+    description: "刪除指定留言並級聯刪除其子回覆；限看註記範圍內作者本人 ∨ 該串 creator ∨ 刪別人的註記（deleteOthersAnnotations）範圍涵蓋那一組的人；formThread root message 不可用此 operation 刪除（改用 deleteFormThread）"
   - slot: Annotating
     operationId: getAnnotatingIdByHandoverDocumentId
     description: "由 handoverDocumentId 反查對應的 annotatingId（first-wins）"
+  # ── 看註記、刪別人的註記：範圍化權限（授權時一定要帶範圍；這一版只開放「本人的組」）──
+  # 其他註記權限不帶範圍，只決定能做哪個動作；能在哪幾組做，跟著看註記（getAnnotations）的範圍。
   - slot: Annotating
     operationId: getAnnotations
-    description: "取得指定訪談表的全部劃記與留言串（依 operator 白名單身分回傳可見範圍），非白名單者一律回 404"
+    description: "看註記——能看、能寫哪些組的註記（取得指定訪談表的劃記與留言串；範圍要涵蓋有分到這家公司的組，否則回 404）"
+    grantScope: { type: organization, kinds: [ownDepartment] }
+  - slot: Annotating
+    operationId: deleteOthersAnnotations
+    description: "刪別人的註記——能刪哪些組裡別人的劃記、留言（三種刪除：unmarkHighlight、deleteFormThread、deleteMessage）"
+    grantScope: { type: organization, kinds: [ownDepartment] }
   - slot: OpportunityContext
     operationId: notifyPerformanceSubmission
     description: "建立業績——把本 grouping 底下符合資格的案件通知業績統計系統（潛客＝已建檔、所客／一次性＝已成交）；只送事實，業績由人在業績登錄系統補完"
