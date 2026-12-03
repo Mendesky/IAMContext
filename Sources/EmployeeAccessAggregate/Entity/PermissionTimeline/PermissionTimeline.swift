@@ -44,10 +44,20 @@ package struct EffectiveAccess: Sendable, Equatable {
     package let permissions: Set<String>
     /// 有效權限裡、直接授予時帶了範圍的權限 → 範圍清單。
     package let grantScopes: [String: [GrantScope]]
+    /// 直接授予的權限（建檔帶的初始權限＋授予，扣掉撤銷；不含角色帶來的）。不一定仍有效：
+    /// 撤銷含它的角色時也會把它從有效權限拿掉（撤銷不論來源），所以「直接持有而且有效」要兩個一起看。
+    /// 寫入前置檢查用（改範圍只能改直接持有、而且有效的權限）。
+    package let directPermissions: Set<String>
 
-    package init(permissions: Set<String>, grantScopes: [String: [GrantScope]] = [:]) {
+    package init(permissions: Set<String>, grantScopes: [String: [GrantScope]] = [:], directPermissions: Set<String> = []) {
         self.permissions = permissions
         self.grantScopes = grantScopes
+        self.directPermissions = directPermissions
+    }
+
+    /// 直接持有、而且目前有效。
+    package func holdsDirectly(_ permission: String) -> Bool {
+        permissions.contains(permission) && directPermissions.contains(permission)
     }
 }
 
@@ -121,9 +131,11 @@ package enum PermissionTimeline {
     /// - 改範圍：p 仍有效時換成新範圍；p 已經不是有效權限時不理（指令會擋，這裡防禦）。
     /// - 最後只保留仍是有效權限的範圍。
     /// 範圍原樣保留（含不認得的種類）；略過不認得的種類是查詢端的事。
+    /// 另外記直接授予的權限（`directPermissions`）：建檔重設成初始權限、授予加入、撤銷拿掉；角色事件不動它。
     package static func replayAccess(_ entries: [TimelineEntry]) -> EffectiveAccess {
         var effective: Set<String> = []           // S：有效權限集合
         var scopes: [String: [GrantScope]] = [:]  // 直接授予時帶的範圍
+        var direct: Set<String> = []              // 直接授予的權限（不一定仍有效）
         var held: Set<String> = []                // H：員工目前持有的 roleId
         var content: [String: Set<String>] = [:]  // C[r]：角色 r 重播到目前時間點的內容
 
@@ -144,13 +156,16 @@ package enum PermissionTimeline {
                 held = roles
                 effective = permissions.union(contents(of: roles))
                 scopes = [:]
+                direct = permissions
             case let .privilegeGranted(permissions, grantScopes):
                 effective.formUnion(permissions)
+                direct.formUnion(permissions)
                 for permission in permissions {
                     scopes[permission] = grantScopes[permission]
                 }
             case let .privilegeRevoked(permissions):
                 effective.subtract(permissions)
+                direct.subtract(permissions)
                 for permission in permissions {
                     scopes[permission] = nil
                 }
@@ -183,6 +198,6 @@ package enum PermissionTimeline {
                 }
             }
         }
-        return EffectiveAccess(permissions: effective, grantScopes: scopes.filter { effective.contains($0.key) })
+        return EffectiveAccess(permissions: effective, grantScopes: scopes.filter { effective.contains($0.key) }, directPermissions: direct)
     }
 }

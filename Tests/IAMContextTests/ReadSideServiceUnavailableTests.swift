@@ -79,6 +79,21 @@ struct ReadSideServiceUnavailableTests {
         #expect(try response.body.json.error == .serviceUnavailable)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func get_permission_grant_scope_holders_returns_503_when_kurrentdb_is_unreachable() async throws {
+        let handler = EmployeeAccessAggregate.ApiHandler(
+            kdbClient: try makeUnreachableKurrentDBClient(),
+            roleDirectory: FakeRoleDirectory(), grantScopePolicy: StaticGrantScopePolicy.none)
+
+        let output = try await handler.getPermissionGrantScopeHolders(.init(query: .init(permission: "Nope.Not.Real")))
+
+        guard case .serviceUnavailable(let response) = output else {
+            Issue.record("expected 503, got \(output)")
+            return
+        }
+        #expect(try response.body.json.error == .serviceUnavailable)
+    }
+
     // MARK: - RoleDirectory 出錯 → 503（getPermissionHolders 建立候選人時讀完直接持有者後才呼叫 directory）
 
     // KurrentDB 不可用時 getPermissionHolders 在第一段（直接持有者）就失敗，走不到角色候選人查詢；

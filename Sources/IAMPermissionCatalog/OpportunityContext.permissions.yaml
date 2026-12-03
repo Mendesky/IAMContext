@@ -331,7 +331,7 @@ permissions:
     description: "撤銷封存，解除 grouping 的 archived 狀態並恢復 mutating 能力"
   - slot: OpportunityContext
     operationId: withdrawQuotingCaseAssignment
-    description: "取消分配並退件：清掉集團各公司的項目分配、撤分配人員、撤回完成建檔（一次做完）"
+    description: "取消分配並退件：清掉集團各公司的項目分配、撤分配人員、撤回完成建檔（一次做完）；後端另驗：有分配人員時限目前的分配人員"
   - slot: Quotation
     operationId: addContractNoteByUser
     description: "新增 user-added contract note。noteId 由後端產生 UUID 回給前端；非 idempotent"
@@ -406,7 +406,7 @@ permissions:
     description: "在指定的 quotingCaseGrouping 下新增 quotingBundle；quotingBundleId 由後端生成並回傳"
   - slot: QuotingCaseGrouping
     operationId: assignDesignatedUser
-    description: "指定案件分配人員（designatedUser）；POST 與 PUT 共用同一權限，一個 grouping 只有一位分配人員，已有另一位時不能改派（要先取消分配並退件）"
+    description: "指定案件分配人員（designatedUser）；POST 與 PUT 共用同一權限，一個 grouping 只有一位分配人員，已有另一位時不能改派（要先取消分配並退件）；後端另驗：操作者是這件的負責人（owner）、被指定的人負責的所（allocateFor）的範圍涵蓋這件的報價單位"
   - slot: QuotingCaseGrouping
     operationId: backfillQuotation
     description: "上傳回補報價檔案（PDF，限 20MB）；backfilledQuotationId 由後端產生並回傳"
@@ -539,18 +539,26 @@ permissions:
   - slot: Handover
     operationId: getHandoverAssignment
     description: "查詢指定 Handover 目前的分配狀態（有項目分到的組、歸屬人）與逐項的分配明細"
+  # ── 歸屬、分配、負責的所：範圍化權限（授權時一定要帶範圍）──
+  # 設計：IAMContext docs/discussions/2026-11-25-scoped-permission-grant.md（第二、三階段）；IAMContext 的權限清單快照逐字複製這幾條。
   - slot: Handover
     operationId: editBelongedMember
-    description: "依服務項目歸屬：把組內的項目指定給歸屬人員（每項都要有人、不可清空）"
+    description: "歸屬——能歸屬哪些組的項目（範圍要涵蓋項目分到的組；把項目指定給歸屬人員，每項都要有人、不可清空）"
+    grantScope: { type: organization, kinds: [ownDepartment, departments, ownFirm, firms] }
   - slot: Handover
     operationId: assignDepartment
-    description: "依服務項目分配：把公司每個可分配的項目分到某所某部門，可同時指定或清空歸屬人"
+    description: "分配——能把項目分到哪些所（範圍＝可分到的所，涵蓋那個所所有的組；把公司每個可分配的項目分到某所某部門，可同時指定或清空歸屬人；取代 6 個 allocateTo<所>）"
+    grantScope: { type: organization, kinds: [company, ownFirm, firms] }
+  - slot: Handover
+    operationId: allocateFor
+    description: "負責的所——能被指定為哪些所的案件的分配人員（範圍要涵蓋案件的報價單位；取代 6 個 allocateFor<所>）"
+    grantScope: { type: organization, kinds: [ownFirm, firms] }
   - slot: Handover
     operationId: editEinvoicePlatformCredential
     description: "填寫 / 覆寫電子發票整合服務平台的帳號、密碼與字軌起訖號碼"
   - slot: Handover
     operationId: assignStaffMember
-    description: "組長身分（不綁 endpoint）：某所某部門今天在職、又持有此權限的人就是該組組長"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為組長身分，改看歸屬（editBelongedMember）的範圍"
   - slot: Handover
     operationId: editTaxRemitter
     description: "設定已建檔案件各稅種的代繳方式（訪談表代繳稅金卡；五個稅種共用同一權限）"
@@ -607,51 +615,45 @@ permissions:
   - slot: Handover
     operationId: getEinvoicePlatformCredential
     description: "讀取電子發票整合服務平台的密碼明文（高敏感，與 getEinvoicePlatform 分開授權）"
-  # ── [data-level] 每個所的「分配權限」（資料層面權限）────────────────────────────
-  # 持有 AllocateFor<所> 者 ＝ 該所的分配人員。用於「已建檔」時自動把該所分配人員加入案件檢視者。
-  # ⚠️ 這類權限屬「資料層面(data-level)」——決定「看得到哪些資料」，不綁任何 HTTP endpoint（故不列入
-  # rules.yaml）。未來正式實作資料層權限機制時，需將這類 data-level 權限與 endpoint-level 權限
-  # 獨立劃分處理，勿與 endpoint 權限混用。
+  # ── 已停用：每個所的「分配人員」AllocateFor<所>、「可分配目標」AllocateTo<所>（共 12 個）──
+  # 由 allocateFor（範圍＝負責的所）與 assignDepartment（範圍＝可分到的所）取代。留著是為了退版；
+  # 新版穩定、確定不會退版之後撤銷持有者，再從權限清單移除。
   - slot: Handover
     operationId: allocateForMain
-    description: "[data-level] 總所(main)分配人員：已建檔時自動成為該所案件檢視者"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為總所(main)分配人員，改用 allocateFor 帶範圍"
   - slot: Handover
     operationId: allocateForTaipei
-    description: "[data-level] 台北所(taipei)分配人員：已建檔時自動成為該所案件檢視者"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為台北所(taipei)分配人員，改用 allocateFor 帶範圍"
   - slot: Handover
     operationId: allocateForTaoyuan
-    description: "[data-level] 桃園所(taoyuan)分配人員：已建檔時自動成為該所案件檢視者"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為桃園所(taoyuan)分配人員，改用 allocateFor 帶範圍"
   - slot: Handover
     operationId: allocateForTaichung
-    description: "[data-level] 台中所(taichung)分配人員：已建檔時自動成為該所案件檢視者"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為台中所(taichung)分配人員，改用 allocateFor 帶範圍"
   - slot: Handover
     operationId: allocateForChanghua
-    description: "[data-level] 彰化所(changhua)分配人員：已建檔時自動成為該所案件檢視者"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為彰化所(changhua)分配人員，改用 allocateFor 帶範圍"
   - slot: Handover
     operationId: allocateForChiayi
-    description: "[data-level] 嘉義所(chiayi)分配人員：已建檔時自動成為該所案件檢視者"
-  # ── [data-level] 每個所的「可分配目標」（依服務項目分配）────────────
-  # 持有 AllocateTo<所> 者，可以把服務項目分到該所的部門（誰能當分配人員仍由上面的 AllocateFor 決定）。
-  # 不綁任何 HTTP endpoint（所以不列入 rules.yaml）；由 OC 的分配 Usecase 經 Port/Out 檢查。
-  # 康達、捷達優不建（使用者已確認）。
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為嘉義所(chiayi)分配人員，改用 allocateFor 帶範圍"
   - slot: Handover
     operationId: allocateToMain
-    description: "[data-level] 可把服務項目分到總所(main)的部門"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為可把服務項目分到總所(main)的部門，改用 assignDepartment 帶範圍"
   - slot: Handover
     operationId: allocateToTaipei
-    description: "[data-level] 可把服務項目分到台北所(taipei)的部門"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為可把服務項目分到台北所(taipei)的部門，改用 assignDepartment 帶範圍"
   - slot: Handover
     operationId: allocateToTaoyuan
-    description: "[data-level] 可把服務項目分到桃園所(taoyuan)的部門"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為可把服務項目分到桃園所(taoyuan)的部門，改用 assignDepartment 帶範圍"
   - slot: Handover
     operationId: allocateToTaichung
-    description: "[data-level] 可把服務項目分到台中所(taichung)的部門"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為可把服務項目分到台中所(taichung)的部門，改用 assignDepartment 帶範圍"
   - slot: Handover
     operationId: allocateToChanghua
-    description: "[data-level] 可把服務項目分到彰化所(changhua)的部門"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為可把服務項目分到彰化所(changhua)的部門，改用 assignDepartment 帶範圍"
   - slot: Handover
     operationId: allocateToChiayi
-    description: "[data-level] 可把服務項目分到嘉義所(chiayi)的部門"
+    description: "已停用（穩定後撤銷並從權限清單移除）：原為可把服務項目分到嘉義所(chiayi)的部門，改用 assignDepartment 帶範圍"
   # ── 訪談表管理（五個資料範圍，各一個專屬權限）──────────────────────
   # 使用者 2026-09-22 裁定：新 read model 用新權限；全所必須是特定權限，組內與所內也不同。
   # 故端點拆成五條路徑（權限中介層以 method ＋ path 對規則，無法依 query 值分流）。
@@ -681,28 +683,35 @@ permissions:
     description: "以 TextQuote selector 在訪談表指定欄位劃記，並原子建立首則留言；aggregate 端只驗白名單身分（`requireMember`），「能不能劃記」就由本條授權決定"
   - slot: Annotating
     operationId: unmarkHighlight
-    description: "移除指定劃記，整串留言（含他人留言）一併消失；限白名單內該劃記的 creator 本人 ∨ 持 `hasFullRights` 者"
+    description: "移除指定劃記，整串留言（含他人留言）一併消失；限看註記範圍內該劃記的 creator 本人 ∨ 刪別人的註記（deleteOthersAnnotations）範圍涵蓋那一組的人"
   - slot: Annotating
     operationId: leaveFormMessage
     description: "建立表單層留言串（root message）；aggregate 端只驗白名單身分，「能不能留言」由本條授權決定"
   - slot: Annotating
     operationId: deleteFormThread
-    description: "刪除整個表單留言串（含 root message）；限白名單內該串 creator 本人 ∨ 持 `hasFullRights` 者"
+    description: "刪除整個表單留言串（含 root message）；限看註記範圍內該串 creator 本人 ∨ 刪別人的註記（deleteOthersAnnotations）範圍涵蓋那一組的人"
   - slot: Annotating
     operationId: leaveMessage
     description: "在指定 highlight 串或表單留言串下留言/回覆；aggregate 端只驗白名單身分，「能不能留言」由本條授權決定；回覆串深上限 2 層"
   - slot: Annotating
     operationId: editMessage
-    description: "編輯指定留言內容；僅白名單內作者本人可執行 —— `hasFullRights` 在這裡**刻意不適用**，本文件最大權限只涵蓋刪除，不含改他人文字"
+    description: "編輯指定留言內容；僅看註記範圍內的作者本人可執行 —— 刪別人的註記（deleteOthersAnnotations）在這裡**刻意不適用**，只涵蓋刪除，不含改他人文字"
   - slot: Annotating
     operationId: deleteMessage
-    description: "刪除指定留言並級聯刪除其子回覆；限白名單內作者本人 ∨ 該串 creator ∨ 持 `hasFullRights` 者；formThread root message 不可用此 operation 刪除（改用 deleteFormThread）"
+    description: "刪除指定留言並級聯刪除其子回覆；限看註記範圍內作者本人 ∨ 該串 creator ∨ 刪別人的註記（deleteOthersAnnotations）範圍涵蓋那一組的人；formThread root message 不可用此 operation 刪除（改用 deleteFormThread）"
   - slot: Annotating
     operationId: getAnnotatingIdByHandoverDocumentId
     description: "由 handoverDocumentId 反查對應的 annotatingId（first-wins）"
+  # ── 看註記、刪別人的註記：範圍化權限（授權時一定要帶範圍；這一版只開放「本人的組」）──
+  # 其他註記權限不帶範圍，只決定能做哪個動作；能在哪幾組做，跟著看註記（getAnnotations）的範圍。
   - slot: Annotating
     operationId: getAnnotations
-    description: "取得指定訪談表的全部劃記與留言串（依 operator 白名單身分回傳可見範圍），非白名單者一律回 404"
+    description: "看註記——能看、能寫哪些組的註記（取得指定訪談表的劃記與留言串；範圍要涵蓋有分到這家公司的組，否則回 404）"
+    grantScope: { type: organization, kinds: [ownDepartment] }
+  - slot: Annotating
+    operationId: deleteOthersAnnotations
+    description: "刪別人的註記——能刪哪些組裡別人的劃記、留言（三種刪除：unmarkHighlight、deleteFormThread、deleteMessage）"
+    grantScope: { type: organization, kinds: [ownDepartment] }
   - slot: OpportunityContext
     operationId: notifyPerformanceSubmission
     description: "建立業績——把本 grouping 底下符合資格的案件通知業績統計系統（潛客＝已建檔、所客／一次性＝已成交）；只送事實，業績由人在業績登錄系統補完"

@@ -22,3 +22,14 @@ GetRoleHolders:
   events:
     - RolesAssigned
     - RolesRevoked
+
+# 反查（授權範圍，2026-11-25 設計文件 D14）：範圍化權限「誰持有、範圍是什麼」，一個權限一條 stream
+# （IAM_GetPermissionGrantScopeHolders-<permission rawValue>，由 projections/IAM_PermissionGrantScopeHoldersProjection.js 連結）。
+# 投影只連這四種事件；presenter 遇到沒列名的事件會中止折疊，所以投影多連新型別時這裡也要加。
+GetPermissionGrantScopeHolders:
+  model: readModel
+  events:
+    - UserAccessProfileCreated
+    - PrivilegeGranted
+    - PrivilegeRevoked
+    - PrivilegeScopeChanged

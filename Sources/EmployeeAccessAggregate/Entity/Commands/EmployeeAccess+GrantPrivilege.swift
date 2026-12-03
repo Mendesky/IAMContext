@@ -43,9 +43,6 @@ extension EmployeeAccess {
         // PrivilegeGranted state transition is not strict-safe (empty payload / collection / type-mismatch / new-old rename / nested).
         // domain-fill: 聯集加入 event.permissions（nil 視為空集合）
         self.permissions = (self.permissions ?? []).union(event.permissions)
-        // 授權範圍：這次授予的權限，有範圍的記下（覆蓋），沒有的清掉（舊事件、不是範圍化的權限都沒有）。
-        for permission in event.permissions {
-            self.grantScopes[permission] = event.grantScopes?[permission]
-        }
+        // 授權範圍不存在 aggregate 上（以 userId 合併的時間軸為準，見 EmployeeAccess+ChangeGrantScope）。
     }
 }

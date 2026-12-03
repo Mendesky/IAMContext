@@ -20,10 +20,13 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 REF="${REF:-main}"
 
 # context|上游 repo|上游 SSOT 路徑。其他 context 的 SSOT 路徑確認後再加進來。欄位內不能有 |。
+# OpportunityContext 的快照常取自 OC 的開發分支（例如授權範圍的 grantScope 先在 IAM 定稿、OC 再逐字複製），
+# 比對時用 REF 指到那個分支；OC main 還沒合併前跟 main 比會有差異，是預期的。
 SOURCES="
 MCPContext|Mendesky/MCPContext|Sources/MendeskyTools/MCPContext.permissions.yaml
 OIDCContext|Mendesky/OIDCContext|Sources/OIDCAuthorization/OIDCContext.permissions.yaml
 NotificationContext|Mendesky/NotificationContext|Sources/NotificationServer/NotificationContext.permissions.yaml
+OpportunityContext|Mendesky/OpportunityContext|Sources/OCServer/OpportunityContext.permissions.yaml
 "
 
 case "${REF}" in

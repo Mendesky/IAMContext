@@ -120,8 +120,7 @@ struct GrantScopeIntegrationTests {
             let access = try await timeline.effectiveAccess(employeeAccessId: eaId)
             #expect(access.permissions == [Self.view, Self.plain])
             #expect(access.grantScopes == [Self.view: [.firms(["47575385", "82576039"]), .ownDepartment]])
-            let aggregate = try #require(try await repository.find(byId: eaId))
-            #expect(aggregate.grantScopes == access.grantScopes)
+            #expect(try await timeline.mergedAccess(userId: userId, employeeAccessId: eaId).grantScopes == access.grantScopes)
         }
     }
 
@@ -210,7 +209,8 @@ struct GrantScopeIntegrationTests {
                                            permission: Self.view, grantScopes: [.ownFirm]), .grantScopeUnchanged)
             guard case .ok = try await change(sut, employeeAccessId: eaId, userId: userId, operatorId: op,
                                               permission: Self.view, grantScopes: [.company]) else { Issue.record("second change failed"); return }
-            #expect(try #require(try await repository.find(byId: eaId)).grantScopes == [Self.view: [.company]])
+            // 重新載入 aggregate（從改範圍事件重建）照樣可以再改；範圍以時間軸為準
+            #expect(try await repository.find(byId: eaId) != nil)
             #expect(try await timeline.effectiveAccess(employeeAccessId: eaId).grantScopes == [Self.view: [.company]])
         }
     }
@@ -353,7 +353,7 @@ struct GrantScopeIntegrationTests {
             let access = try await timeline.effectiveAccess(employeeAccessId: eaId)
             #expect(access.permissions.isEmpty)
             #expect(access.grantScopes.isEmpty)
-            #expect(try #require(try await repository.find(byId: eaId)).grantScopes.isEmpty)
+            #expect(access.directPermissions.isEmpty)
         }
     }
 

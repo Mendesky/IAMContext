@@ -2,6 +2,8 @@ import DDDKit
 import Foundation
 import IAMContextShared
 extension EmployeeAccess {
+    /// - Parameter heldViaOtherSources: 不在這個 aggregate 的直接授予裡、但這個人仍持有的權限（由 usecase 用
+    ///   userId 合併的時間軸查好傳進來：角色帶來的、或授予寫在這個人另一條員工 stream 上的；2026-11-25 設計文件 D20）。
     package func revokePrivilege(employeeAccessId: String, userId: String, permissions: [String], heldViaOtherSources: Set<String> = []) throws {
         // PRECONDITION: permissions must exist in direct grants or in effective permissions from other sources.
         let direct = self.permissions ?? []
@@ -23,9 +25,6 @@ extension EmployeeAccess {
         // PrivilegeRevoked state transition is not strict-safe (empty payload / collection / type-mismatch / new-old rename / nested).
         // domain-fill: 差集移除 event.permissions（nil 視為空集合）
         self.permissions = (self.permissions ?? []).subtracting(event.permissions)
-        // 撤銷不論來源：權限拿掉，範圍一起拿掉（2026-11-25 設計文件 D12）。
-        for permission in event.permissions {
-            self.grantScopes[permission] = nil
-        }
+        // 撤銷不論來源，範圍一起拿掉：範圍以時間軸重播為準（PermissionTimeline），aggregate 不存範圍。
     }
 }

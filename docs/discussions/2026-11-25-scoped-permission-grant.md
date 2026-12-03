@@ -107,21 +107,28 @@ OpportunityContext 的管理者看板要決定「誰能看、看到哪裡」（�
 | D11 | **「本人的所／組」在查詢當下由消費端用 StaffContext 名冊解析**，不用 IAM 自己存的 `firm`／`department` | 使用者 2026-11-25 同意 |
 | D12 | **改範圍是另一個指令，用自己的事件型別 `PrivilegeScopeChanged`**：已持有的權限不能再授權一次（`permissionAlreadyExists`），所以改範圍用 `changeGrantScope { permission, scopes }`，發 `PrivilegeScopeChanged { userId, permission, grantScopes }`，如實記下「誰、什麼時候、把範圍改成什麼」，跟這個 aggregate 的調部門、升職一樣各有自己的事件。不用「撤銷＋授予」（會記一筆實際沒發生的撤銷；投影逐筆連結時中間可能查不到權限；兩筆時間各自取，重建時順序可能顛倒）。代價是新事件型別讓舊版 IAM fail-closed：上線後先不改範圍，等新版穩定、確定不退版再開始用（見「退版與部署」）。撤銷照現在「不論來源」，範圍一起拿掉 | 使用者 2026-11-26 定（取代 11-25「不新增事件型別」） |
 | D13 | **角色裡不能放範圍化的權限**：角色加權限、指派角色時都擋；建立員工檔案的 API 不收權限（建檔指令一律從空權限開始）。不在 aggregate 的建構子加防護：那個建構子也用來重建舊資料，2026-06-22 以前的建檔事件帶有權限，加了會讓那些人讀不出來 | 使用者 2026-11-25 同意；建檔的寫法 2026-11-26 實作時更正 |
-| D14 | **既有查詢不變；新增範圍查詢與反查**：`getPermissions` 照舊只回權限字串；範圍不能編進權限字串（各處都是字串完全比對）。新增「權限＋範圍」查詢（第一階段）。第二階段起要反查「誰的歸屬範圍涵蓋某組」「誰的負責的所涵蓋某所」：全公司、指定所、指定組這些寫死的範圍，由 IAM 建一份「權限 → 人和範圍」的讀模型直接查；本人的所、組，從名冊成員找、再問 IAM 這些人的範圍 | 使用者 2026-11-26 同意方向 |
+| D14 | **既有查詢不變；新增範圍查詢與反查**：`getPermissions` 照舊只回權限字串；範圍不能編進權限字串（各處都是字串完全比對）。新增「權限＋範圍」查詢（第一階段）。第二階段起要反查「誰的歸屬範圍涵蓋某組」「誰的負責的所涵蓋某所」：**IAM 建一份讀模型「權限 → 目前持有的人和各自的範圍」（投影 `IAM_PermissionGrantScopeHolders`、端點 `GET /employee-access/permission-grant-scope-holders?permission=`），一次回這個權限所有有範圍的持有人（每一項範圍都是 `{ type, kind, values }`，D22），「本人的所／組」原樣回標記；消費端（OC、OpportunityPLForwarder）用 StaffContext 名冊自己解析、判斷涵蓋哪些所組**。理由：IAM 不知道誰在哪個所、組（不依賴 StaffContext，D11），解析只能在消費端；逐人重播時間軸太慢（「反查持有人慢」），讀模型一個權限一條 stream、一次讀完；消費端本來就有名冊（判斷組長時已經在讀）。取代同日稍早「本人的所、組，從名冊成員找、再問 IAM 這些人的範圍」的做法（那要先知道候選人、再逐人問，跟現在一樣慢） | 使用者 2026-11-26 定（方向 11-26 同意，做法 11-26 定） |
 | D15 | **報價審核不改**：一級、二級照常直接授權、不帶範圍；誰審誰留在 StaffContext 審核主管設定（業務是指定一位主管審） | 使用者 2026-11-26 定 |
 | D16 | **這次不處理**：訪談表管理（還沒上線）、訪談表資料（查詢訪談表、各卡片讀寫、電子發票密碼、AuditContext／EvidencePurchaseContext 客戶資料）照現在的行為 | 使用者 2026-11-26 定 |
-| D22 | **範圍先有類型**（像標籤：先說是哪一類範圍，再說值）：每一項範圍是 `{ type, kind, values }`，`values` 是字串清單、意思由類型與種類決定；類型、種類、要不要帶值、值的格式（正規表示式）、console 顯示名稱定義在 IAM 的 `Sources/IAMPermissionCatalog/grant-scope-types.yaml`；權限清單寫 `grantScope: { type, kinds }`（取代 `grantScopeKinds`），一個權限只用一個類型。目前只有 `organization`（組織）：company、firms（值＝所統編）、departments（值＝「所統編/組名」，StaffContext 的組沒有編號）、ownFirm、ownDepartment；不限範圍的種類（除錯模式回它）也寫在類型定義（組織是 company）。IAM 不認得任何具體類型：以後確定要加類型時，在類型定義檔加一段、權限標上 `grantScope`，IAM 不用改程式，事件、HTTP、gRPC 格式都不變；用到的服務（範圍怎麼對到資料）與 console（選值的畫面）照樣要寫。每一項都存類型（不從權限推）：消費端不用查權限清單就看得懂。permission-catalog-gen 在 build 時檢查權限的類型、種類都有定義，寫錯 build 不過。原本的 `{kind, firms, departments}` 只在 .55 的 1.11.0-beta.0 寫過（正式沒有），新版讀到沒有類型的項目會略過，.55 已授權的用改範圍重寫。gRPC `GrantScope` 改成 `kind = 1`、`type = 4`、`values = 5`，2、3 保留不用。（D17～D21 在第二、三階段的分支上） | 使用者 2026-11-27 定（「應該是要先有這個 scope 是什麼類型」「之後確定有要加的類型可以好擴充」） |
+| D17 | **名稱與可選的範圍種類定案**（取代待決 3、7 對這幾個權限的部分）：見「各權限的範圍」；類型都是 `organization`，權限清單寫 `grantScope: { type: organization, kinds: [...] }`（D22）。新權限 `OpportunityContext.Annotating.DeleteOthersAnnotations`（刪別人的註記）、`OpportunityContext.Handover.AllocateFor`（負責的所；第三階段）；看註記、刪別人的註記**這一版只開放「本人的組」**，其他註記權限不帶範圍、跟著看註記的範圍。`AssignStaffMember` 先留在權限清單（退版要用），說明改成「已停用（穩定後撤銷並從權限清單移除）」；12 個 `AllocateTo<所>`／`AllocateFor<所>` 同樣處理（第三階段） | 使用者 2026-11-26 定 |
+| D18 | **通知給「最近的一層」**：分配、歸屬、退件通知給歸屬範圍涵蓋這組的人時，先找範圍是「組」（本人的組、指定組）的人；這組沒有這樣的人，才給範圍是「所」（本人的所、指定所）的人。不給做這次動作的人（同第二階段表） | 使用者 2026-11-26 定 |
+| D19 | **P6 保留**：分配時，新收到項目的每一組，除了做這次分配的人以外，還要有人的歸屬範圍涵蓋這組，否則 422（取代「每組要有組長」） | 使用者 2026-11-26 定 |
+| D20 | **兩條員工檔案的人，改範圍、撤銷以 userId 合併判斷（Q5）**：一個人可能有兩條員工 stream（兩次匯入建檔），授權寫在舊的那條時，console 從 `/employee-access/{新的那條}` 改範圍、撤銷原本會 422 `permissionNotExist`。改成「持有、有效、現在的範圍」都以這個人所有員工 stream 合併的時間軸判斷（跟 getPermissions 同一份），事件寫在這次操作的那條；「範圍沒變」也跟合併後的現值比。以 userId 合併的查詢、投影（`IAM_GetPermissions`、`IAM_PermissionHolders`、新的反查讀模型）都看得到。授予的「已存在」照舊只看操作的那條（不在這次範圍） | 使用者 2026-11-26 定 |
+| D21 | **分配時順便歸屬，也要檢查操作者的歸屬範圍（Q6）**：分配（`AssignDepartment`）同時指定歸屬人時，操作者的歸屬範圍要涵蓋那一組（不能因為有分配權限就繞過歸屬範圍）。檢查的是歸屬（`EditBelongedMember`）的範圍；`AssignDepartment` 本身帶範圍是第三階段 | 使用者 2026-11-26 定 |
+| D22 | **範圍先有類型**（像標籤：先說是哪一類範圍，再說值）：每一項範圍是 `{ type, kind, values }`，`values` 是字串清單、意思由類型與種類決定；類型、種類、要不要帶值、值的格式（正規表示式）、console 顯示名稱定義在 IAM 的 `Sources/IAMPermissionCatalog/grant-scope-types.yaml`；權限清單寫 `grantScope: { type, kinds }`（取代 `grantScopeKinds`），一個權限只用一個類型。目前只有 `organization`（組織）：company、firms（值＝所統編）、departments（值＝「所統編/組名」，StaffContext 的組沒有編號）、ownFirm、ownDepartment；不限範圍的種類（除錯模式回它）也寫在類型定義（組織是 company）。IAM 不認得任何具體類型：以後確定要加類型時，在類型定義檔加一段、權限標上 `grantScope`，IAM 不用改程式，事件、HTTP、gRPC 格式都不變；用到的服務（範圍怎麼對到資料）與 console（選值的畫面）照樣要寫。每一項都存類型（不從權限推）：消費端不用查權限清單就看得懂。permission-catalog-gen 在 build 時檢查權限的類型、種類都有定義，寫錯 build 不過。原本的 `{kind, firms, departments}` 只在 .55 的 1.11.0-beta.0 寫過（正式沒有），新版讀到沒有類型的項目會略過，.55 已授權的用改範圍重寫。gRPC `GrantScope` 改成 `kind = 1`、`type = 4`、`values = 5`，2、3 保留不用。D17～D21 比 D22 早定，寫的範圍種類都是組織類型的種類 | 使用者 2026-11-27 定（「應該是要先有這個 scope 是什麼類型」「之後確定有要加的類型可以好擴充」） |
 
 ### 各權限的範圍
 
-| 權限 | rawValue | 範圍的意思 | 可選的範圍（建議） | 階段 | 要給／補範圍的人 |
+| 權限 | rawValue | 範圍的意思 | 可選的範圍種類（`grantScope`，類型都是 `organization`；D17、D22） | 階段 | 要給／補範圍的人 |
 |---|---|---|---|---|---|
-| 看板 | 新（取代分支上三個） | 看得到哪些所、組的案件（依負責人） | 五種都可以 | 一 | 32 人新給（下表） |
-| 歸屬 | `Handover.EditBelongedMember` | 能歸屬哪些組的項目 | 本人的組、指定組、本人的所、指定所 | 二 | 台中 7 人：本人的組；吳岱芸：指定所「台中」（＝台中所有的組） |
-| 看註記 | `Annotating.GetAnnotations` | 能看、能寫哪些組的註記 | 五種都可以 | 二 | 現有 213 人：本人的組 |
-| 刪別人的註記 | 新 | 能刪哪些組裡別人的劃記、留言 | 五種都可以 | 二 | 台中 7 人：本人的組（現在能刪的就是他們） |
-| 分配 | `Handover.AssignDepartment`（併入 6 個 `AllocateTo<所>`） | 能把項目分到哪些所 | 全公司、本人的所、指定所 | 三 | 吳岱芸：指定所「台中」 |
-| 負責的所 | `Handover.AllocateFor`（6 個收成 1 個） | 能當哪些所的案件的分配人員（比對案件的報價單位） | 本人的所、指定所 | 三 | 吳岱芸：指定所「台中」 |
+| 看板 | `ManagerDashboard.ViewQuotingCases`（取代分支上三個） | 看得到哪些所、組的案件（依負責人） | 五種都可以 | 一 | 32 人新給（下表） |
+| 歸屬 | `Handover.EditBelongedMember` | 能歸屬哪些組的項目 | `ownDepartment`、`departments`、`ownFirm`、`firms` | 二 | 台中 7 人：本人的組；吳岱芸：指定所「台中」（＝台中所有的組） |
+| 看註記 | `Annotating.GetAnnotations` | 能看、能寫哪些組的註記 | 這一版只有 `ownDepartment` | 二 | 現有 213 人：本人的組 |
+| 刪別人的註記 | `Annotating.DeleteOthersAnnotations`（新） | 能刪哪些組裡別人的劃記、留言（unmarkHighlight、deleteFormThread、deleteMessage） | 這一版只有 `ownDepartment` | 二 | 台中 7 人：本人的組（現在能刪的就是他們） |
+| 分配 | `Handover.AssignDepartment`（併入 6 個 `AllocateTo<所>`） | 能把項目分到哪些所 | `company`、`ownFirm`、`firms` | 三 | 吳岱芸：指定所「台中」 |
+| 負責的所 | `Handover.AllocateFor`（新；6 個 `AllocateFor<所>` 收成 1 個） | 能被指定為哪些所的案件的分配人員（比對案件的報價單位） | `ownFirm`、`firms` | 三 | 吳岱芸：指定所「台中」（康達、捷達優沒有人負責） |
+
+補範圍、新授予用 `scripts/backfill-grant-scopes.py`（plan → apply → verify；規則與驗收寫在腳本開頭；寫入的每一項範圍是 `{ type: organization, kind, values }`）。第二、三階段同一版：看註記、歸屬、刪別人的註記、分配、負責的所五個權限一起補（分配的範圍取他持有的 `AllocateTo<所>`、負責的所取 `AllocateFor<所>`）。看板不在腳本裡，另外照明確名單授權。
 
 範圍是「所」時，涵蓋那個所所有的組，之後新增或改名的組也自動涵蓋；只有要涵蓋「某所的部分組」時才逐一選指定組（組改名、拆併後要重設，見待決 1）。
 
@@ -154,25 +161,30 @@ OpportunityContext 的管理者看板要決定「誰能看、看到哪裡」（�
 | OpportunityPLForwarder：分配、歸屬、退件通知給組長 | 給歸屬範圍涵蓋這組的人，不給做這次動作的人（使用者 2026-11-26） |
 
 - 「我是哪組的組長」現在只回一組（`OperatorLeaderGroup`、`OperatorCaseRoles.leaderGroup`），範圍可以涵蓋多組，型別要改成集合。
+- 反查「誰的歸屬範圍涵蓋這組」：打 IAM `permission-grant-scope-holders?permission=…EditBelongedMember`，每位持有人的範圍用名冊解析（D14）。通知先給範圍是「組」的人，這組沒有才給範圍是「所」的人（D18）；P6 照舊（D19）。
+- 分配時同時指定歸屬人，操作者的歸屬範圍也要涵蓋那組（D21）。
 - OC 與 OpportunityPLForwarder 要同一版改、部署寫版本配對；反查查不到時要丟錯，不能當成「沒有人」（現在兩邊都是丟錯）。
 - 現有權限行為不變的條件：213 人的看註記補「本人的組」、台中 7 人的歸屬補「本人的組」與刪別人的註記、吳岱芸的歸屬補指定所「台中」。
 - 吳岱芸能歸屬的案件會從「只有她分配的」變成「台中所有案件」；台中目前只有她一位分配人員，實際上一樣。
 
 ### 第三階段：分配
 
+- IAM 的部分（`AssignDepartment` 帶範圍、新權限 `AllocateFor`、12 個舊權限標停用、補範圍腳本加上分配與負責的所、`scripts/grant-allocate-to.py` 停用）跟第二階段同一個 IAM 版本發；權限清單照 OC 的權威檔逐字複製。IAM 程式不用改：範圍規則由權限清單產生，反查讀模型與端點第二階段已經做好、對所有權限通用（`AllocateFor` 第一次授予時才有 stream；之前反查在投影已追上時回 `[]`，沒追上回 503）。
 - 分配（`AssignDepartment`）：分配時，新收到項目的組所在的每個所都要在範圍內（取代現在的 P2，只檢查新收到項目的組，沿用現在的語意）。
 - 負責的所（`AllocateFor`）：指定分配人員時，**後端**要驗被指定的人的範圍涵蓋這件案子的報價單位（D5；現在只在 web 的候選名單）。mendesky-web 的候選名單改成反查「負責的所涵蓋報價單位的人」。
-- 指定、撤回分配人員的端點補後端關係檢查（D5）。
-- 撤銷舊的 `AllocateTo<所>`、`AllocateFor<所>` 12 個並從權限清單拿掉；`scripts/grant-allocate-to.py` 停用（它會把權限加進角色，跟 D13 衝突）。
-- 權限清單上 `AllocateFor` 的說明（「已建檔時自動成為該所案件檢視者」）已經過時，正式版沒有這個行為，一起改。
+  - **只在指定時驗**（使用者 2026-12-02）：分配時不再驗負責的所（分配已經有「是分配人員」加分配範圍把關）。報價單位可以隨時改、不鎖（待決 2），指定之後也可能被撤權；指定之後報價單位改了、或撤了他的負責的所，不影響已經指定的案件——要擋就撤他的分配權限，或取消分配並退件。
+  - **康達、捷達優沒有人負責**（使用者 2026-12-02）：舊的 `AllocateFor<所>` 本來就沒有這兩家，補範圍不會給任何人這兩個統編，所以報價單位是這兩家的案件指定一律不合格；mendesky-web 照舊不選人、直接建檔。
+- 指定、撤回分配人員的端點補後端關係檢查（D5；使用者 2026-12-02，照 2026-09-09 的每案角色）：**指定＝操作者是這件目前的負責人（owner）**；**撤回（取消分配並退件）＝操作者是目前的分配人員**，這件已經沒有分配人員時照舊放行（重打是冪等）。沒有負責人的舊集團不會有人能指定（mendesky-web 本來就不給這個按鈕）。
+- 12 個舊的 `AllocateTo<所>`、`AllocateFor<所>` 先標停用（說明以「已停用（穩定後撤銷並從權限清單移除）」開頭）、不帶範圍，留給退版用；穩定、確定不退版之後才撤銷並從權限清單拿掉（D17、轉換順序第 5 步）。`scripts/grant-allocate-to.py` 停用（執行就結束碼 2；它會把權限加進角色，跟 D13 衝突），撤銷 12 個時一起刪掉。
+- 權限清單上 `AllocateFor<所>` 的說明（「已建檔時自動成為該所案件檢視者」）已經過時，正式版沒有這個行為：12 個都改成已停用的說明，新的 `AllocateFor` 不寫這句。
 
 ### 轉換順序（第二、三階段）
 
-1. IAM 能存、能查範圍（第一階段已做）。
-2. 各服務還照舊判斷時，先幫已持有的人補範圍；補範圍不影響舊的判斷。
-3. 列清單確認沒有「範圍化但沒有範圍」的持有人。
+1. IAM 能存、能查範圍（第一階段已做）；權限清單標好這幾個權限的範圍種類、建好反查讀模型（新投影 `IAM_PermissionGrantScopeHolders`，要先追上才給 OC、OpportunityPLForwarder 用）。上線後先不改範圍（D12：`PrivilegeScopeChanged` 寫過就不能退回 1.8.0）。
+2. 確定 IAM 不退版之後，各服務還照舊判斷時，先幫已持有的人補範圍、新授予刪別人的註記與負責的所（`scripts/backfill-grant-scopes.py plan` → 人看過 → `apply`）；補範圍不影響舊的判斷。分配要在新版 IAM 之後、新版 OC 之前補（OC 先上的話，分配人員的分配全部 403、指定全部 422）。
+3. `scripts/backfill-grant-scopes.py verify`：沒有「範圍化但沒有範圍」的在職持有人、P6 等價、看註記＝本人的組、刪別人的註記持有人＝組長∧劃記、吳岱芸的歸屬＝台中、反查與逐人查詢一致、分配的範圍＝持有的 `AllocateTo<所>`、負責的所的持有人與範圍＝`AllocateFor<所>`（吳岱芸兩個都是台中）。異常（只經角色持有、不在名冊或已停用、userId 大小寫對不上、組長缺歸屬或劃記等）由人決定後用 `--overrides` 或撤銷處理。
 4. 各服務（OC、OpportunityPLForwarder、mendesky-web）改成看範圍，同一版上線。
-5. 穩定、確定不會退版之後，才撤 `AssignStaffMember`（第二階段）與舊的 12 個分配權限（第三階段）。太早撤的話，退回舊版時分配會 422、歸屬 403、通知停掉。
+5. 穩定、確定不會退版之後，才撤 `AssignStaffMember`（第二階段）與舊的 12 個分配權限（第三階段），再從權限清單移除。太早撤的話，退回舊版時分配會 422、歸屬 403、通知停掉。這段期間新給的分配人員，要同時授予新權限（帶範圍）和對應的舊 `AllocateTo<所>`／`AllocateFor<所>`，否則一退版他就失去能力。
 
 ### 報價審核為什麼不改（D15）
 
@@ -217,9 +229,9 @@ OpportunityContext 的管理者看板要決定「誰能看、看到哪裡」（�
 | 權限＋範圍（新，第一階段） | — | HTTP 新路徑（例如 `GET /employee-access/permissions/{userId}/grant-scopes`），回 `[{ permission, grantScopes }]`，只列範圍化的權限，「本人的所／組」原樣回標記；gRPC 在 `PermissionsService` 加 rpc |
 | 授權 | `grant-privilege`：`{userId, permissions}` | 多帶選填 `grantScopes` |
 | 改範圍（新） | — | `change-grant-scope`，要管理員 token |
-| 反查（新，第二階段） | `permission-holders` 逐人重播、`permission-holder-check` 只問指定的人 | 「某權限、寫死範圍涵蓋某所／組的人」由新讀模型直接回；`permission-holder-check` 多回這些人的範圍，給「本人的所／組」用 |
+| 反查（新，第二階段） | `permission-holders` 逐人重播、`permission-holder-check` 只問指定的人 | `GET /employee-access/permission-grant-scope-holders?permission=` 由新讀模型回 `[{ userId, grantScopes }]`（這個權限所有有範圍的持有人；每一項範圍都帶 `type`（D22）；「本人的所／組」原樣回標記，消費端用名冊解析；最終一致；不受除錯模式影響）。`permission-holder-check` 不改 |
 
-除錯模式 `IAM_DEBUG_FULL_PERMISSIONS` 下範圍查詢回什麼，實作時定（待決 6）。
+除錯模式 `IAM_DEBUG_FULL_PERMISSIONS` 下範圍查詢回各權限類型的不限範圍種類（組織是 `company`；2026-11-26 定回全公司，2026-11-27 改成看類型定義，D22；待決 6）；反查不受除錯模式影響。
 
 ### console
 
@@ -243,7 +255,11 @@ OpportunityContext 的管理者看板要決定「誰能看、看到哪裡」（�
 - **授權帶範圍可以退版**：範圍放在 `PrivilegeGranted` 的選填欄位。舊版 IAM 用編譯器合成的 Decodable 解事件，多出來的欄位會略過，所以只用到授權帶範圍時可以退回正式現在的 1.8.0；退版期間範圍查詢不存在，範圍化的權限會被當成一般權限。退版期間如果有人授了範圍化的權限但沒帶範圍，回到新版後要補範圍。
 - **改範圍是新事件型別（D12），寫過之後不能退回 1.8.0**：舊版讀到 `PrivilegeScopeChanged` 會 fail-closed，那個人在各服務的查權限都會失敗。所以新版上線後先不改範圍，等新版穩定、確定不會退版再開始用。第一階段看板只需要授權帶範圍；改範圍最早在第二階段補範圍時才需要。
 - **範圍種類往後加也不能壞**（D9）。
-- **投影**：`IAM_GetPermissions` 要多連結 `PrivilegeScopeChanged`。部署方式：停用 → 換查詢（`PUT /projection/IAM_GetPermissions/query?type=js&emit=true`）→ 啟用，進度保留、不重建；這個型別上線前沒有任何歷史事件，不用 reset（2026-11-26 在本機測試庫 2117 演練過）。不能用 `scripts/projection.sh`（先刪再建，重建期間全員 403）。IAM 的 `GetPermissions` 讀取模型也要列入這個事件（no-op），否則 DDDKit presenter 遇到沒列名的事件會中止整段重播。`IAM_PermissionHolders` 只看授予與撤銷，不用改。第二階段的反查讀模型是新的投影，新建不影響既有的。
+- **投影**：`IAM_GetPermissions` 要多連結 `PrivilegeScopeChanged`。部署方式：停用 → 換查詢（`PUT /projection/IAM_GetPermissions/query?type=js&emit=true`）→ 啟用，進度保留、不重建；這個型別上線前沒有任何歷史事件，不用 reset（2026-11-26 在本機測試庫 2117 演練過）。不能用 `scripts/projection.sh`（先刪再建，重建期間全員 403）。IAM 的 `GetPermissions` 讀取模型也要列入這個事件（no-op），否則 DDDKit presenter 遇到沒列名的事件會中止整段重播。`IAM_PermissionHolders` 只看授予與撤銷，不用改。
+- **反查讀模型（第二階段）是新的投影 `IAM_PermissionGrantScopeHolders`**：新建（不是原地改；不影響既有投影），建好後等它追上 `$ce-IAMEmployeeAccess` 才起用到它的 OC、OpportunityPLForwarder。以 userId 分區（`partitionBy`），分區狀態只記這個人目前直接持有的權限，讓「後一次建檔重設」能連到他持有的每個權限的 stream；折疊規則＝時間軸只看一個權限、不看角色（`PermissionGrantScopeHoldersReadModel`）。跟時間軸唯一的差別：權限標成範圍化之前就放進角色、又直接授予帶範圍、之後撤銷那個角色時，時間軸會連直接授予一起拿掉、讀模型不會（正式環境沒有角色；撤銷那個直接授予就一致）。部署同樣不能用 `scripts/projection.sh`。
+  新建要先建成停用、把這支投影的執行逾時（`projectionExecutionTimeout`）調成 5 秒再啟用：KurrentDB 預設每筆事件 250ms，一筆授予帶幾百個權限時逐個 `linkTo` 會超過而 Faulted（2026-12-02 本機演練：388 個權限的授予花 0.262 秒；正式有人一次授予約 270 個）。重建（刪掉再建）時 DELETE 帶三個刪除旗標也不會刪各分區（userId）的 checkpoint stream，新的投影寫第一個 checkpoint 時 Faulted（Multiple projections emitting to the same stream），要等投影真的刪掉（404）、清掉那些 stream（`scripts/grant-scope-holders-partition-streams.py`）再新建；追上之後還要確認寫過 checkpoint 仍在跑。指令見對接說明（`docs/integration/2026-11-26-grant-scope-api.md`「反查投影的新建與重建」）。
+  反查每次請求都確認這支投影存在、在跑：停用、Faulted、刪除中、不存在都回 503，不回投影停下那一刻的名單（2026-12-02 演練發現投影 Faulted 後，stream 存在的權限照回 200 停下那一刻的部分名單，消費端照它判斷、不會發現）。stream 不存在時還要已追上（progress 100）才回 `[]`（同日演練發現投影還沒建時回 200 `[]`，消費端當成「沒有人涵蓋」：分配全部 422、通知沒有收件人）。stream 存在時不要求追上（寫入密集時 progress 短暫不到 100，會誤判成 503），所以刪掉重建、還沒追上時已有 stream 的權限回部分名單——重建前要先停用到反查的服務。投影狀態在 IAM 快取 5 秒（只快取查成功的），免得每次請求多一趟 KurrentDB；代價是投影停掉之後最多 5 秒還回舊名單。
+- **權限清單改了範圍種類**：舊版 IAM（1.8.0）讀到權限清單不影響（它不讀 `grantScope`）；新版上線後，授予看註記、刪別人的註記、歸屬、分配、負責的所時一定要帶範圍（console 要先重產權限清單，之前不要用 console 授予分配），而且含這些權限的角色不能再指派（D13；正式環境沒有角色）。
 - 不用角色，「時間軸合併員工與角色事件，要在 KurrentDB 26.1 跑整合測試 #24」不再是這次的前置。
 
 ## 看板上線步驟（第一階段）
@@ -269,11 +285,11 @@ OpportunityContext 的管理者看板要決定「誰能看、看到哪裡」（�
 
 1. 指定組用（所統編, 組名）辨識，組改名、拆併後會悄悄失效，要不要處理（例如名冊與授權比對時一起檢查）。
 2. ~~報價單位可以隨時改（`EditQuotingFirm` 後端沒有任何檢查），已指定分配人員後改報價單位要不要鎖~~ → 使用者 2026-11-26：先照現在，由 mendesky-web 擋，不鎖。
-3. 註記的範圍放在哪個權限：建議「看註記」帶範圍、其他註記權限不帶，實作時確認。
+3. ~~註記的範圍放在哪個權限~~ → 使用者 2026-11-26：「看註記」帶範圍、其他註記權限不帶；刪別人的註記另一個權限（D17）。
 4. 角色之後要不要做、怎麼切。以人為主的盤點看起來，照「能做的事」切比照職務切單純。console 的角色頁現在照留。做角色時要一起設計角色怎麼帶範圍（範圍設在角色上，或指派給人時再選；同一權限從直接授權與角色兩處來時怎麼合併、撤銷時怎麼算），設計好後拿掉 D13 的擋、改成「加進角色時必須帶範圍」（使用者 2026-11-26：先維持擋住，角色之後再做）。
 5. 審核兩邊的一致性（StaffContext 設定的人在 IAM 有沒有那一級權限）要不要在 console 提示。
-6. 除錯模式下範圍查詢回什麼（看板回全公司說得通；歸屬、負責的所不允許全公司）。
-7. 每個權限可選的範圍種類（上表是建議）。
+6. ~~除錯模式下範圍查詢回什麼~~ → 2026-11-26：一律回 `company`，消費端要能處理（對接說明）；2026-11-27 起是類型的不限範圍種類，組織就是 `company`（D22）。
+7. ~~每個權限可選的範圍種類~~ → 這次的六個權限 2026-11-26 定（D17）；看註記、刪別人的註記之後要開放其他種類時再改權限清單。
 
 ## 歷史
 
@@ -284,4 +300,9 @@ OpportunityContext 的管理者看板要決定「誰能看、看到哪裡」（�
 - 2026-11-26：使用者定「用權限決定能做的事，不看職稱、不設身分」：移除組長機制（拿掉 `AssignStaffMember`），歸屬改成帶範圍；分配時「除了做這次分配的人以外，還要有人的歸屬範圍涵蓋這組」；通知給歸屬範圍涵蓋這組的人、不給操作者；刪別人的註記另做一個帶範圍的權限。
 - 2026-11-26：實作審查後，使用者定：所別檢查 8 碼統編；改範圍改用自己的事件型別 `PrivilegeScopeChanged`（取代 11-25 的「撤銷＋授予」，以設計正確為準，退版風險用「上線後先不改範圍」處理）；除錯模式範圍一律回全公司。
 - 2026-11-26：正式環境掃描後，註記也改成帶範圍；訪談表資料照現在、這次不處理；權限與範圍一律後端驗；`AssignDepartment` 與 `AllocateTo<所>` 合成一個「分配」權限、`AllocateFor` 收成一個「負責的所」，分配人員比對案件的報價單位。
+- 2026-11-26：第二、三階段 IAM 部分的決定：名稱與範圍種類（看註記、刪別人的註記這一版只開放本人的組，D17）；反查由 IAM 讀模型回持有人和範圍、消費端用名冊解析本人的所／組（D14 定案）；通知給最近的一層（D18）；P6 保留（D19）；兩條員工檔案的人改範圍、撤銷以 userId 合併判斷（D20）；分配時順便歸屬要檢查操作者的歸屬範圍（D21）。補範圍改用 `scripts/backfill-grant-scopes.py`（本機 2117 演練過）；`scripts/grant-allocate-to.py` 停用屬第三階段（另一個 PR）。
 - 2026-11-27：使用者提出範圍要像標籤、先有類型，以後有別的資料層權限才好擴充；改成每一項 `{ type, kind, values }`，類型定義放 `grant-scope-types.yaml`，目前只有組織（D22）。
+- 2026-12-02：本機演練後修正：反查在投影不存在、沒在跑、還沒追上時回 503，不再回 `[]`（見「退版與部署」）；`backfill-grant-scopes.py verify` 接受 `--overrides`（跟 plan 用同一份預期值），plan 對「有 `AllocateTo<所>` 沒有歸屬」列異常、verify 只列註記。
+- 2026-12-01：第二階段的 IAM 部分（歸屬、看註記、刪別人的註記帶範圍，`AssignStaffMember` 標停用，反查讀模型與端點，D20 合併判斷）改成 D22 的格式（權限清單 `grantScope`、每一項範圍 `{ type, kind, values }`、反查回傳的每一項都帶 `type`）；第三階段（`AssignDepartment` 帶範圍、新權限 `AllocateFor`、12 個 `AllocateTo<所>`／`AllocateFor<所>` 標停用、`scripts/grant-allocate-to.py` 停用、補範圍腳本的分配與負責的所）拆到另一個 PR。
+- 2026-12-02：第三階段的 IAM 部分改成跟第二階段同一個 IAM 版本發（不再另一個 PR）：權限清單照 OC 逐字複製（`AssignDepartment` 帶範圍 `company`、`ownFirm`、`firms`；新權限 `AllocateFor` 帶 `ownFirm`、`firms`；12 個 `AllocateTo<所>`／`AllocateFor<所>` 標停用）；`backfill-grant-scopes.py` 加上分配與負責的所（verify 第 8、9 項）；`grant-allocate-to.py` 停用。使用者定：負責的所只在指定分配人員時驗；指定＝負責人（owner）、撤回＝目前的分配人員；康達、捷達優沒有人拿到負責的所。
+- 2026-12-02：本機演練（資料接近正式）後補反查投影的部署與讀取規則：新建要先建成停用、執行逾時調成 5 秒再啟用（388 個權限的授予超過預設 250ms 而 Faulted）；重建要等投影真的刪掉、清掉各分區的 checkpoint stream 再新建（DELETE 不刪，新的投影寫第一個 checkpoint 時 Faulted；新增 `scripts/grant-scope-holders-partition-streams.py`，預設唯讀），追上之後確認寫過 checkpoint；反查每次都確認投影在跑（停用、Faulted、刪除中都回 503，不再回停下那一刻的名單），狀態快取 5 秒，stream 不存在時照舊還要已追上。
