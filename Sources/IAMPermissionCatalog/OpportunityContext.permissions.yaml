@@ -252,6 +252,9 @@ permissions:
     operationId: closeQuotingCasesDeal
     description: "對 grouping 內所有 quotingCase 一次性結算成交/未成交（α 模型）"
   - slot: OpportunityContext
+    operationId: startCustomerDataPrefill
+    description: "預填客戶資料：已立案、還沒成交時提早建立訪談表，讓業務先填訪談基本資料、營業項目、客戶狀況、關係企業；成交建檔沿用"
+  - slot: OpportunityContext
     operationId: createCustomerHandover
     description: "建檔（新建客戶資料）：把已成交的 quotingCase 交付並建立 Handover（客戶身分與訪談表），接著在 AC 建客戶"
   - slot: OpportunityContext
@@ -609,6 +612,32 @@ permissions:
   - slot: Handover
     operationId: editClientSituations
     description: "修改訪談表的客戶狀況及注意事項（P4-4；四段共用）"
+  # 從 AC 搬過來的客戶資料（ADR 2026-12-ac-client-cards-into-handover.md 決策 9）：每張卡一組讀寫，
+  # 上線前授權給現在有 AC 對應權限的人（AC 的讀取也有權限把關，看得到的人不變）
+  - slot: Handover
+    operationId: getCompanyBasicInfo
+    description: "讀取訪談表的公司聯絡方式、登記地址、通訊地址（P2-1 基本資料）"
+  - slot: Handover
+    operationId: editCompanyBasicInfo
+    description: "修改訪談表的公司聯絡方式、公司地址（P2-1 基本資料；兩支寫入共用）"
+  - slot: Handover
+    operationId: getTaxRegistration
+    description: "讀取訪談表的稅籍編號、國稅局所別代碼（P3-1）"
+  - slot: Handover
+    operationId: editTaxRegistration
+    description: "修改訪談表的稅籍編號、國稅局所別代碼（P3-1；兩支寫入共用）"
+  - slot: Handover
+    operationId: getResponsiblePerson
+    description: "讀取訪談表的負責人（P2-2；最早加入的那位）"
+  - slot: Handover
+    operationId: editResponsiblePerson
+    description: "新增負責人、修改負責人的姓名／身分證字號／戶籍地址（P2-2；四支寫入共用）"
+  - slot: Handover
+    operationId: getContacts
+    description: "讀取訪談表的聯絡窗口清單（P2-3）"
+  - slot: Handover
+    operationId: editContacts
+    description: "新增／從負責人匯入／移除／整份取代聯絡窗口、修改聯絡窗口的姓名／性別／關係／聯絡方式（P2-3；八支寫入共用）"
   - slot: Handover
     operationId: getEinvoicePlatform
     description: "讀取電子發票整合服務平台設定（useEinvoice / 帳號 / 字軌起訖；不含密碼明文）"
