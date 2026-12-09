@@ -86,3 +86,13 @@ permissions:
   - slot: ReviewerSetting
     operationId: clearReviewerLeaders
     description: 清除組 leader 或所主管覆寫
+  # ── DepartmentLeadershipAggregate module（slot = DepartmentLeadership）──
+  - slot: DepartmentLeadership
+    operationId: listDepartmentLeaders
+    description: 查詢各組組長名單與問題標記
+  - slot: DepartmentLeadership
+    operationId: changeDepartmentLeaders
+    description: 設定某一組的組長名單（組長同步程式專用）
+  - slot: DepartmentLeadership
+    operationId: clearDepartmentLeaders
+    description: 清空某一組的組長名單（組長同步程式專用）
