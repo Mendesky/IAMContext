@@ -645,6 +645,12 @@ permissions:
     operationId: editDesignatedService
     description: "修改訪談表的客戶指定服務組別（P3-5；指定、取消共用，簽證會計師 deprecated）"
   - slot: Handover
+    operationId: getEvidenceInfo
+    description: "讀取訪談表的憑證資料（P2-5：憑證收發需求、過往營業稅申報類型與憑證數量；沒改過的帶報價的值）"
+  - slot: Handover
+    operationId: editEvidenceInfo
+    description: "修改訪談表的憑證資料（P2-5；六支寫入共用，不改報價）"
+  - slot: Handover
     operationId: getResponsiblePerson
     description: "讀取訪談表的負責人（P2-2；最早加入的那位）"
   - slot: Handover
