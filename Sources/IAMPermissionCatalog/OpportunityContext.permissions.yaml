@@ -633,6 +633,12 @@ permissions:
     operationId: editBusinessTaxFiling
     description: "修改訪談表的營業稅申報類型（P3-2）"
   - slot: Handover
+    operationId: getIndustryCodes
+    description: "讀取訪談表的過往申報行業代號、應適用行業代號（P3-4 結算申報）"
+  - slot: Handover
+    operationId: editIndustryCodes
+    description: "修改訪談表的過往申報行業代號、應適用行業代號（P3-4 結算申報；兩支寫入共用）"
+  - slot: Handover
     operationId: getResponsiblePerson
     description: "讀取訪談表的負責人（P2-2；最早加入的那位）"
   - slot: Handover
