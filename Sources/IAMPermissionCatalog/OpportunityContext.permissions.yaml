@@ -627,6 +627,12 @@ permissions:
     operationId: editTaxRegistration
     description: "修改訪談表的稅籍編號、國稅局所別代碼（P3-1；兩支寫入共用）"
   - slot: Handover
+    operationId: getBusinessTaxFiling
+    description: "讀取訪談表的營業稅申報類型（P3-2）"
+  - slot: Handover
+    operationId: editBusinessTaxFiling
+    description: "修改訪談表的營業稅申報類型（P3-2）"
+  - slot: Handover
     operationId: getResponsiblePerson
     description: "讀取訪談表的負責人（P2-2；最早加入的那位）"
   - slot: Handover
