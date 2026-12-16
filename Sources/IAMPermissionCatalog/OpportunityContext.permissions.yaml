@@ -256,7 +256,7 @@ permissions:
     description: "預填客戶資料：已立案、還沒成交時提早建立訪談表，讓業務先填訪談基本資料、營業項目、客戶狀況、關係企業；成交建檔沿用"
   - slot: OpportunityContext
     operationId: createCustomerHandover
-    description: "建檔（新建客戶資料）：把已成交的 quotingCase 交付並建立 Handover（客戶身分與訪談表），接著在 AC 建客戶"
+    description: "建檔（新建客戶資料）：把已成交的 quotingCase 交付並建立 Handover（客戶身分與訪談表）"
   - slot: OpportunityContext
     operationId: createQuotingCaseGrouping
     description: "建立 QuotingCaseGrouping，依 customerEstablishmentStatus discriminator 分流 established/establishing/unestablished 三種建立情境"
@@ -626,6 +626,33 @@ permissions:
   - slot: Handover
     operationId: editTaxRegistration
     description: "修改訪談表的稅籍編號、國稅局所別代碼（P3-1；兩支寫入共用）"
+  - slot: Handover
+    operationId: getBusinessTaxFiling
+    description: "讀取訪談表的營業稅申報類型（P3-2）"
+  - slot: Handover
+    operationId: editBusinessTaxFiling
+    description: "修改訪談表的營業稅申報類型（P3-2）"
+  - slot: Handover
+    operationId: getIndustryCodes
+    description: "讀取訪談表的過往申報行業代號、應適用行業代號（P3-4 結算申報）"
+  - slot: Handover
+    operationId: editIndustryCodes
+    description: "修改訪談表的過往申報行業代號、應適用行業代號（P3-4 結算申報；兩支寫入共用）"
+  - slot: Handover
+    operationId: getDesignatedService
+    description: "讀取訪談表的客戶指定服務組別（P3-5；簽證會計師 deprecated）"
+  - slot: Handover
+    operationId: editDesignatedService
+    description: "修改訪談表的客戶指定服務組別（P3-5；指定、取消共用，簽證會計師 deprecated）"
+  - slot: Handover
+    operationId: getHandoverDocumentCardVisibility
+    description: "讀取訪談表要顯示哪些卡片（依已選用、未封存的記帳卡：P2-5 憑證收發需求、P3-2 營業稅申報、P3-3 扣繳申報）"
+  - slot: Handover
+    operationId: getEvidenceInfo
+    description: "讀取訪談表的憑證資料（P2-5：憑證收發需求、過往營業稅申報類型與憑證數量；沒改過的帶報價的值）"
+  - slot: Handover
+    operationId: editEvidenceInfo
+    description: "修改訪談表的憑證資料（P2-5；六支寫入共用，不改報價）"
   - slot: Handover
     operationId: getResponsiblePerson
     description: "讀取訪談表的負責人（P2-2；最早加入的那位）"
