@@ -595,6 +595,12 @@ permissions:
     operationId: editHandoverServiceStartDate
     description: "填寫或清除訪談表的服務開始時間（只改訪談表、不改報價；只限報價時「設立完成後開始」的項目）"
   - slot: Handover
+    operationId: getHandoverCostAnalysisRequirement
+    description: "讀取案件的前所與預期成本分析需求（訪談表 P3-4、客戶檢視、分享頁、訪談表 PDF；沒有記帳卡時回客戶自行處理的設定）"
+  - slot: Handover
+    operationId: editClientSelfHandledCostAnalysisRequirement
+    description: "設定訪談表 P3-4 客戶自行處理的成本分析需求（依法／需要，沒有記帳卡時才採用；省略即清除）"
+  - slot: Handover
     operationId: getHandoverMaintainers
     description: "讀取訪談表的訪談人、熟悉人員／會計師（P4-1）"
   - slot: Handover
