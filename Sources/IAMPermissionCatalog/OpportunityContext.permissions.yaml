@@ -556,6 +556,12 @@ permissions:
     operationId: allocateFor
     description: "負責的所——能被指定為哪些所的案件的分配人員（範圍要涵蓋案件的報價單位；取代 6 個 allocateFor<所>）"
     grantScope: { type: organization, kinds: [ownFirm, firms] }
+  # 收分配通知（財會）：不對應任何端點。決定兩件事：OpportunityPLForwarder 的「分配異動」通知寄給誰（OC 用 IAM 反查），以及誰看得到、
+  # 能回覆分配說明（範圍涵蓋那家公司曾經分到過的所；實際讀寫還要有註記的端點權限）。ADR 2026-12-firm-allocation-notice、2026-12-allocation-note-for-finance。
+  - slot: Handover
+    operationId: receiveAllocationNotice
+    description: "收分配通知——範圍內的所有組分到或移出項目時（分配、改分配、取消分配並退件），收到該所的分配異動通知信；也能在訪談表看、回覆範圍內的所曾經分到過的公司的分配說明（要另有註記的權限）（範圍＝指定的所；財會用）"
+    grantScope: { type: organization, kinds: [firms] }
   - slot: Handover
     operationId: editEinvoicePlatformCredential
     description: "填寫 / 覆寫電子發票整合服務平台的帳號、密碼與字軌起訖號碼"
@@ -594,6 +600,12 @@ permissions:
   - slot: Handover
     operationId: editHandoverServiceStartDate
     description: "填寫或清除訪談表的服務開始時間（只改訪談表、不改報價；只限報價時「設立完成後開始」的項目）"
+  - slot: Handover
+    operationId: getHandoverCostAnalysisRequirement
+    description: "讀取案件的前所與預期成本分析需求（訪談表 P3-4、客戶檢視、分享頁、訪談表 PDF；沒有記帳卡時回客戶自行處理的設定）"
+  - slot: Handover
+    operationId: editClientSelfHandledCostAnalysisRequirement
+    description: "設定訪談表 P3-4 客戶自行處理的成本分析需求（依法／需要，沒有記帳卡時才採用；省略即清除）"
   - slot: Handover
     operationId: getHandoverMaintainers
     description: "讀取訪談表的訪談人、熟悉人員／會計師（P4-1）"
