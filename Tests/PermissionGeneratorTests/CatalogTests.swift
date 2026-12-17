@@ -11,18 +11,18 @@ struct CatalogTests {
             context: "OpportunityContext", serverPrefix: "/opportunity-context",
             permissions: [.init(slot: "AuditQuoting", operationId: "editAccountingType", description: "編輯帳務類型")],
             rules: [])
-        let audit = PermissionDocument(
-            context: "AuditContext", serverPrefix: "/audit",
-            permissions: [.init(slot: "Report", operationId: "submitReport")],
+        let account = PermissionDocument(
+            context: "AccountContext", serverPrefix: "/account-context",
+            permissions: [.init(slot: "Account", operationId: "getAccounts")],
             rules: [])
 
-        let swift = try PermissionCatalogEmitter(documents: [oc, audit]).render()
+        let swift = try PermissionCatalogEmitter(documents: [oc, account]).render()
 
         #expect(swift.contains("rawValue: \"OpportunityContext.AuditQuoting.EditAccountingType\""))
-        #expect(swift.contains("rawValue: \"AuditContext.Report.SubmitReport\""))
+        #expect(swift.contains("rawValue: \"AccountContext.Account.GetAccounts\""))
         #expect(swift.contains("description: \"編輯帳務類型\""))
-        #expect(swift.contains("description: nil"))                       // submitReport has none
-        #expect(swift.contains("contexts: [String] = [\"AuditContext\", \"OpportunityContext\"]"))  // sorted
+        #expect(swift.contains("description: nil"))                       // getAccounts has none
+        #expect(swift.contains("contexts: [String] = [\"AccountContext\", \"OpportunityContext\"]"))  // sorted
     }
 
     @Test func dedupsByRawValue() throws {
