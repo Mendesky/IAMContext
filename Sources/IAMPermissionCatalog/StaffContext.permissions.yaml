@@ -86,3 +86,6 @@ permissions:
   - slot: ReviewerSetting
     operationId: clearReviewerLeaders
     description: 清除組 leader 或所主管覆寫
+  - slot: ReviewerSetting
+    operationId: changeReviewFlow
+    description: 切換分所的審核開關（立案成交、撤回成交、退回草稿要不要審核）
