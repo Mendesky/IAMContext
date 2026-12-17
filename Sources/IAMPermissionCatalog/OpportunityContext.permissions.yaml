@@ -556,10 +556,11 @@ permissions:
     operationId: allocateFor
     description: "負責的所——能被指定為哪些所的案件的分配人員（範圍要涵蓋案件的報價單位；取代 6 個 allocateFor<所>）"
     grantScope: { type: organization, kinds: [ownFirm, firms] }
-  # 收分配通知（財會）：不對應任何端點，只決定 OpportunityPLForwarder 的「分配異動」通知寄給誰（OC 用 IAM 反查）。ADR 2026-12-firm-allocation-notice。
+  # 收分配通知（財會）：不對應任何端點。決定兩件事：OpportunityPLForwarder 的「分配異動」通知寄給誰（OC 用 IAM 反查），以及誰看得到、
+  # 能回覆分配說明（範圍涵蓋那家公司曾經分到過的所；實際讀寫還要有註記的端點權限）。ADR 2026-12-firm-allocation-notice、2026-12-allocation-note-for-finance。
   - slot: Handover
     operationId: receiveAllocationNotice
-    description: "收分配通知——範圍內的所有組分到或移出項目時（分配、改分配、取消分配並退件），收到該所的分配異動通知信（範圍＝指定的所；財會用）"
+    description: "收分配通知——範圍內的所有組分到或移出項目時（分配、改分配、取消分配並退件），收到該所的分配異動通知信；也能在訪談表看、回覆範圍內的所曾經分到過的公司的分配說明（要另有註記的權限）（範圍＝指定的所；財會用）"
     grantScope: { type: organization, kinds: [firms] }
   - slot: Handover
     operationId: editEinvoicePlatformCredential
