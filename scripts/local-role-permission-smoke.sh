@@ -18,7 +18,7 @@ TS="$(date +%m%d-%H%M%S)"
 DEPT="測試部-${TS}"
 P1="StaffContext.Staff.GetStaffs"
 P2="StaffContext.Staff.GetStaff"
-P3="AuditContext.AuditContext.CreateBusinessClient"
+P3="OpportunityContext.OpportunityContext.CreateCustomerHandover"
 BODY="$(mktemp)"
 trap 'rm -f "${BODY}"' EXIT
 PASS=0
