@@ -1,6 +1,6 @@
 # Adopting endpoint-permission codegen in another context
 
-This is the handoff contract for a **consuming context** (e.g. OpportunityContext, AuditContext)
+This is the handoff contract for a **consuming context** (e.g. OpportunityContext)
 that wants build-time, endpoint-level permission enforcement generated from YAML. The generator and
 the SwiftPM build-tool plugin live in **IAMContext** (the provider); you depend on it.
 
