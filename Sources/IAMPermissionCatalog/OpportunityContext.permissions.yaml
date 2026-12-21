@@ -786,6 +786,12 @@ permissions:
   - slot: OpportunityContext
     operationId: reviewQuotingPricing
     description: "審核報價折數（全域權限，不看案件角色）：同意、退回、以前一關審核人身分取消送審、查看我的審核清單（是不是輪到你由聚合比對被指派的審核人；權限名與是否按級別拆兩條待 IAM 同事對齊）"
+  # 審核代理人（ADR 2026-12-pricing-review-proxy-with-memo）：範圍＝被代理的主管（指定人員，值＝帳號 id），不設不限範圍的種類。
+  # 秘書另外要有 reviewQuotingPricing 才進得了審核看板；這個權限本身審不了任何案件，同意、退回當下 OC 再查範圍涵蓋這一關被指派的主管。
+  - slot: OpportunityContext
+    operationId: reviewQuotingPricingOnBehalf
+    description: "代理審核報價：代替被指派的主管同意或退回立案送審、成交送審（範圍＝能代理的主管；一律要附簽呈）、上傳簽呈檔"
+    grantScope: { type: staff, kinds: [staffMembers] }
   - slot: OpportunityContext
     operationId: transferStaffCases
     description: "離職轉移：把某人在報價案件上的 owner 與共編身分轉給另一人（含已封存的）；先預覽再執行。只給 console 代操作，授權給開發團隊（AI 部門）"
