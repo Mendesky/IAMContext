@@ -562,6 +562,12 @@ permissions:
     operationId: receiveAllocationNotice
     description: "收分配通知——範圍內的所有組分到或移出項目時（分配、改分配、取消分配並退件），收到該所的分配異動通知信；也能在訪談表看、回覆範圍內的所曾經分到過的公司的分配說明（要另有註記的權限）（範圍＝指定的所；財會用）"
     grantScope: { type: organization, kinds: [firms] }
+  # 收首次分配通知：不對應任何端點，只決定 OpportunityPLForwarder 的「所第一次分到這家公司」通知寄給誰（OC 用 IAM 反查）；
+  # 跟分配說明無關（看不到、不能回覆）。ADR 2026-12-first-allocation-notice。
+  - slot: Handover
+    operationId: receiveFirstAllocationNotice
+    description: "收首次分配通知——一家公司第一次有項目分到範圍內的所時，收到通知信（不附分配說明；之後改分配、再分進同一所、取消分配並退件都不寄；看不到分配說明）（範圍＝指定的所）"
+    grantScope: { type: organization, kinds: [firms] }
   - slot: Handover
     operationId: editEinvoicePlatformCredential
     description: "填寫 / 覆寫電子發票整合服務平台的帳號、密碼與字軌起訖號碼"
