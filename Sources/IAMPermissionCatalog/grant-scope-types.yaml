@@ -38,3 +38,14 @@ grantScopeTypes:
         name: 本人的所
       - kind: ownDepartment
         name: 本人的組
+  # 指定人員（OC ADR 2026-12-pricing-review-proxy-with-memo）：範圍＝幾個人。第一個用到的是審核代理人
+  # （OpportunityContext.reviewQuotingPricingOnBehalf，值＝被代理主管的帳號 id）。
+  # 刻意不設 unrestrictedKind：IAM_DEBUG_FULL_PERMISSIONS 開啟時範圍查詢不回這類權限，用到的服務等於沒有範圍（fail-closed）。
+  - type: staff
+    name: 指定人員
+    kinds:
+      - kind: staffMembers
+        name: 指定人員
+        # IAM 只檢查格式，不比對帳號是否存在。帳號 id 是 UUID，存量有大小寫不一致，不分大小寫。
+        values: 帳號 id
+        valuePattern: '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'

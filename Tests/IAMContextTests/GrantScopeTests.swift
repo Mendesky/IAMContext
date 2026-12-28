@@ -193,6 +193,29 @@ private func decodeScope(_ json: String) throws -> GrantScope {
     #expect(GrantScopeCatalog.policy.rules(for: [permission]) == [permission: OrganizationScope.rule()])
 }
 
+// 審核代理人（OC ADR 2026-12-pricing-review-proxy-with-memo）：指定人員類型、值是帳號 id（UUID，不分大小寫），
+// 沒有不限範圍的種類：IAM 除錯模式不回這個權限的範圍，OC 等於不能代理（fail-closed）。
+@Test func pricingReviewProxy_permission_is_scoped_with_staff_members_and_has_no_unrestricted_kind() throws {
+    let permission = "OpportunityContext.OpportunityContext.ReviewQuotingPricingOnBehalf"
+    #expect(PermissionCatalog.allRawValues.contains(permission))
+    #expect(PermissionCatalog.grantScopes[permission]?.type == "staff")
+    let rule = try #require(GrantScopeCatalog.policy.rules(for: [permission])[permission])
+    #expect(rule.allowedKinds == ["staffMembers"])
+    #expect(rule.type.unrestrictedKind == nil)
+
+    let upper = "B61795AF-0000-4000-8000-000000000001"
+    let lower = "b61795af-0000-4000-8000-000000000002"
+    #expect(try GrantScopeRules.validated([GrantScope(type: "staff", kind: "staffMembers", values: [upper, lower])], rule: rule, permission: permission)
+            == [GrantScope(type: "staff", kind: "staffMembers", values: [upper, lower].sorted())])
+    expectError(.grantScopeInvalid) {
+        _ = try GrantScopeRules.validated([GrantScope(type: "staff", kind: "staffMembers", values: ["mgr-1a"])], rule: rule, permission: permission)
+    }
+    expectError(.grantScopeKindNotAllowed) {
+        _ = try GrantScopeRules.validated([.company], rule: rule, permission: permission)
+    }
+    #expect(!GetPermissionGrantScopesApplicationService.debugOverride(rules: GrantScopeCatalog.policy.rulesByPermission).contains { $0.permission == permission })
+}
+
 // MARK: - 重播（PermissionTimeline.replayAccess）
 
 private func entry(_ commit: UInt64, _ event: TimelineEvent) -> TimelineEntry {

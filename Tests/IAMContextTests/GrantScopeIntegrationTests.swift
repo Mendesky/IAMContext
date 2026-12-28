@@ -521,7 +521,11 @@ struct GrantScopeIntegrationTests {
         )
         switch response.accepted {
         case .success(let contents):
-            #expect(contents.message.permissions.map(\.permission) == PermissionCatalog.grantScopes.keys.sorted())
+            // 除錯模式只回類型有「不限範圍」的權限；指定人員（staff）沒有不限範圍，照設計不回（代理審核報價要明確授權給誰）。
+            let unrestrictedTypes = Set(PermissionCatalog.grantScopeTypes.filter { $0.unrestrictedKind != nil }.map(\.type))
+            let expected = PermissionCatalog.grantScopes.filter { unrestrictedTypes.contains($0.value.type) }.keys.sorted()
+            #expect(contents.message.permissions.map(\.permission) == expected)
+            #expect(!contents.message.permissions.contains { $0.permission == "OpportunityContext.OpportunityContext.ReviewQuotingPricingOnBehalf" })
             #expect(contents.message.permissions.allSatisfy { $0.grantScopes.map(\.kind) == ["company"] })
             #expect(Array(contents.metadata[stringValues: "x-iam-debug"]).contains("1"))
         case .failure(let error):

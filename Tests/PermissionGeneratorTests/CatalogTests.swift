@@ -143,7 +143,7 @@ struct CatalogTests {
             .appending(path: "Sources/IAMPermissionCatalog/grant-scope-types.yaml")
         let types = try GrantScopeTypesDocument.load(yamlPath: path.path())
         try types.validate()
-        #expect(types.grantScopeTypes.map(\.type) == ["organization"])
+        #expect(types.grantScopeTypes.map(\.type) == ["organization", "staff"])
     }
 
     @Test func grantScopeDoesNotAffectContextEmitter() throws {
